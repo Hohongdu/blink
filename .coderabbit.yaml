@@ -1,0 +1,30 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+# CodeRabbit 코드 검토 설정 — 한국어로 검토
+language: "ko-KR"
+reviews:
+  profile: "chill"
+  high_level_summary: true
+  poem: false
+  review_status: true
+  request_changes_workflow: false
+  auto_review:
+    enabled: true
+    drafts: false
+  path_filters:
+    - "!**/dist/**"
+    - "!**/package-lock.json"
+  path_instructions:
+    - path: "**/*.cs"
+      instructions: >-
+        Windows(WinForms) · macOS(Avalonia) 하드웨어 제어 코드입니다.
+        DDC/CI 로 모니터 전원 · 밝기, Core Audio 로 음량 · 출력 장치, 최대 절전을 다룹니다.
+        모니터 전원 끄기는 DDC 대기(04)만 쓰고 05 는 쓰지 않습니다.
+        UI 스레드와 작업 스레드 사이의 호출(BeginInvoke), P/Invoke 반환값 · 오류 처리, 저수준 키보드 훅의 안전성을 중점적으로 봐 주세요.
+    - path: "ts/src/**"
+      instructions: >-
+        Electron 판입니다. 장치 제어는 worker 에서 하고 렌더러는 preload 의 window.device 로만 접근합니다.
+        IPC 경계와 worker 재시작 처리를 봐 주세요.
+    - path: "*.md"
+      instructions: "버전 기록 · 작업 내역 문서입니다. 코드 변경과 기록 내용이 맞는지 확인해 주세요."
+chat:
+  auto_reply: true
