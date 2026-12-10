@@ -1,0 +1,12 @@
+# 빌드 결과물 (깜빡이.exe 는 build.ps1 로 만든다)
+*.exe
+ts/dist/
+mac/dist/
+mac/stage/
+bin/
+obj/
+node_modules/
+
+# 개인 상태 · 바로 가기
+깜빡이_장면.txt
+*.lnk

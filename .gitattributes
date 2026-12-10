@@ -1,0 +1,5 @@
+# 저장소 안에서는 줄 끝을 LF 로 통일한다 (작업 폴더의 CRLF · LF 섞임이 diff 에 보이지 않게)
+* text=auto eol=lf
+*.ico binary
+*.icns binary
+*.png binary
