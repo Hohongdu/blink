@@ -1,0 +1,27 @@
+{
+  "name": "kkambbagi",
+  "productName": "깜빡이",
+  "version": "0.5.0",
+  "description": "깜빡이 TypeScript 판 (Windows · macOS): 사이드 모니터 전원·밝기, 노트북 밝기, 소리",
+  "private": true,
+  "main": "build/app/main.js",
+  "scripts": {
+    "compile": "tsc -p tsconfig.json && tsc -p tsconfig.ui.json",
+    "build": "node tools/build.mjs",
+    "demo": "node tools/build.mjs compile && electron . --demo"
+  },
+  "dependencies": {
+    "koffi": "3.4.1"
+  },
+  "devDependencies": {
+    "@electron/get": "5.1.0",
+    "@electron/packager": "20.3.1",
+    "@types/node": "26.6.11",
+    "@types/yauzl": "3.4.0",
+    "@types/yazl": "3.3.1",
+    "electron": "44.12.1",
+    "typescript": "7.0.2",
+    "yauzl": "3.4.0",
+    "yazl": "3.3.1"
+  }
+}

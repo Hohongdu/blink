@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'">
+<title>깜빡이</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<!-- 470 × 376 고정 크기 창. 좌표는 C# 판(WinForms·Avalonia)과 같다 -->
+<div id="root">
+  <div id="back" class="box link left" style="left:14px;top:13px;width:90px;height:28px"><span>←&nbsp;&nbsp;뒤로</span></div>
+  <div id="step" class="box right dim" style="left:130px;top:15px;width:232px;height:24px"><span></span></div>
+  <div class="bar" style="left:372px"></div><div class="bar" style="left:400px"></div><div class="bar" style="left:428px"></div>
+  <div id="question" class="box left" style="left:17px;top:42px;width:436px;height:44px"><span></span></div>
+
+  <div id="cards"></div>
+
+  <!-- 고급 설정: 막대 / 숫자 입력 / − + 단위 버튼 -->
+  <div id="advanced">
+    <div id="sliderPanel">
+      <div class="sliderTop"><span id="sliderTitle"></span><span id="sliderValue" class="num"></span></div>
+      <input id="slider" type="range" min="0" max="100" step="1">
+    </div>
+    <div class="box left dim" style="left:20px;top:214px;width:30px;height:40px"><span>값</span></div>
+    <input id="txtValue" class="numbox" maxlength="3" inputmode="numeric" style="left:52px;top:216px;width:72px">
+    <button id="btnApply" class="btn" style="left:130px;top:214px;width:60px">적용</button>
+    <button id="btnMinus" class="btn big" style="left:256px;top:214px;width:46px">−</button>
+    <div class="box center dim" style="left:306px;top:214px;width:40px;height:40px"><span>단위</span></div>
+    <input id="txtStep" class="numbox" maxlength="3" inputmode="numeric" style="left:348px;top:216px;width:50px">
+    <button id="btnPlus" class="btn big" style="left:404px;top:214px;width:46px">+</button>
+  </div>
+
+  <div id="message" class="box center dim" style="left:20px;top:286px;width:430px;height:28px"><span></span></div>
+  <div id="mute" class="box link right" style="left:186px;top:286px;width:144px;height:28px"><span>음소거</span></div>
+  <div id="advLink" class="box link right" style="left:340px;top:286px;width:110px;height:28px"><span>고급 설정&nbsp;&nbsp;›</span></div>
+  <button id="btnSleep" style="left:316px;top:284px;width:134px;height:32px"></button>
+
+  <div class="divider"></div>
+  <div id="chipLeft" class="chip" style="left:20px"></div>
+  <div id="chipRight" class="chip alignRight" style="left:240px"></div>
+</div>
+<script type="module" src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,15 @@
+{
+  // 화면 쪽 (브라우저에서 도는 ui/app.ts) → ES 모듈. 결과는 build/ui 에 두고 build.mjs 가 app.js 만 옮긴다.
+  "compilerOptions": {
+    "target": "es2023",
+    "module": "esnext",
+    "moduleResolution": "bundler",
+    "lib": ["es2023", "dom", "dom.iterable"],
+    "strict": true,
+    "skipLibCheck": true,
+    "types": [],
+    "rootDir": "src",
+    "outDir": "build/ui"
+  },
+  "include": ["src/ui/**/*.ts"]
+}
