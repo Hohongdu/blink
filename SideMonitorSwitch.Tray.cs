@@ -3,6 +3,7 @@
 //   - Windows 시작 때 트레이로 실행 (HKCU Run, 값 이름 "깜빡이", 인자 --tray)
 //   - 한 번만 실행: 이미 켜져 있으면 새로 켜지 않고 그 창을 보여 준다 (이름 있는 Mutex · Event)
 //   - Copilot 키(Win + Shift + F23)를 키보드 훅으로 가로채 5초 카운트다운 뒤 퇴근 장면
+//   - Ctrl + Copilot 키 = 작업 시작 장면 (카운트다운 없이 바로, 초록 진행 창) (V_1.10)
 using System;
 using System.Drawing;
 using System.Runtime.InteropServices;
@@ -80,12 +81,14 @@ namespace SideMonitorSwitch
         [DllImport("user32.dll")] static extern IntPtr CallNextHookEx(IntPtr hook, int code, IntPtr wParam, IntPtr lParam);
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern IntPtr GetModuleHandle(string name);
         [DllImport("user32.dll")] static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra);
+        [DllImport("user32.dll")] static extern short GetAsyncKeyState(int vk);
+        const int VK_CONTROL = 0x11;
 
         static readonly HookProc proc = OnKey;   // 가비지 수집되지 않게 붙잡아 둔다
         static IntPtr hook = IntPtr.Zero;
         static bool f23Down;
 
-        public static Action Pressed;       // Copilot 키를 눌렀을 때 (훅 스레드 = UI 스레드에서 불림, 오래 걸리면 안 됨)
+        public static Action<bool> Pressed; // Copilot 키를 눌렀을 때, 인자 = Ctrl 을 함께 눌렀는지 (UI 스레드에서 불림, 오래 걸리면 안 됨)
         public static Action EscPressed;    // CaptureEsc 가 켜져 있을 때 Esc
         public static volatile bool CaptureEsc;
 
@@ -121,7 +124,9 @@ namespace SideMonitorSwitch
                             f23Down = true;
                             keybd_event(MaskKey, 0, 0, UIntPtr.Zero);
                             keybd_event(MaskKey, 0, KEYEVENTF_KEYUP, UIntPtr.Zero);
-                            var p = Pressed; if (p != null) p();
+                            // Ctrl 은 Copilot 키보다 먼저 눌려 있으므로 GetAsyncKeyState 에 이미 반영돼 있다 (V_1.10)
+                            bool ctrl = (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0;
+                            var p = Pressed; if (p != null) p(ctrl);
                         }
                     }
                     else f23Down = false;
@@ -195,9 +200,34 @@ namespace SideMonitorSwitch
         {
             tick.Stop();
             lblNum.Text = "…";
-            lblTitle.Text = "퇴근하는 중";
+            lblTitle.Text = startMode ? "작업을 시작하는 중" : "퇴근하는 중";
             lblHint.Text = text;
             btnCancel.Visible = false;
+        }
+
+        // Ctrl + Copilot 키 = 작업 시작 (V_1.10): 카운트다운 없이 같은 창을 초록 테두리 진행 창으로 쓴다
+        bool startMode;
+        Color accent = Theme.Off;
+
+        public static CountdownForm ForStart()
+        {
+            var f = new CountdownForm(0) { startMode = true, accent = Theme.On };
+            f.lblNum.ForeColor = Theme.On;
+            f.ShowProgress("모니터 켜기 · 밝기 · 소리 되돌리기");
+            f.Show();
+            return f;
+        }
+
+        // 결과를 잠깐 보여 주고 닫는다
+        public void ShowResult(bool ok, string text)
+        {
+            lblNum.Text = ok ? "✓" : "!";
+            lblNum.ForeColor = ok ? Theme.On : Theme.Warn;
+            lblTitle.Text = ok ? "작업을 시작했어요" : "일부만 됐어요";
+            lblHint.Text = text;
+            var t = new System.Windows.Forms.Timer { Interval = ok ? 2500 : 6000 };
+            t.Tick += delegate { t.Dispose(); if (!IsDisposed) Close(); };
+            t.Start();
         }
 
         protected override bool ShowWithoutActivation { get { return true; } }
@@ -215,7 +245,7 @@ namespace SideMonitorSwitch
         protected override void OnPaint(PaintEventArgs e)
         {
             base.OnPaint(e);
-            using (var p = new Pen(Theme.Off, 2)) e.Graphics.DrawRectangle(p, 1, 1, ClientSize.Width - 2, ClientSize.Height - 2);
+            using (var p = new Pen(accent, 2)) e.Graphics.DrawRectangle(p, 1, 1, ClientSize.Width - 2, ClientSize.Height - 2);
         }
 
         protected override void Dispose(bool disposing)
@@ -246,8 +276,8 @@ namespace SideMonitorSwitch
         {
             var menu = new ContextMenuStrip();
             menu.Items.Add("열기", null, delegate { ShowFromTray(); });
-            menu.Items.Add("작업 시작", null, delegate { TrayStartWork(); });
-            menu.Items.Add("퇴근 (5초 뒤)", null, delegate { BeginLeaveCountdown(); });
+            menu.Items.Add("작업 시작  (Ctrl + Copilot)", null, delegate { TrayStartWork(); });
+            menu.Items.Add("퇴근 5초 뒤  (Copilot)", null, delegate { BeginLeaveCountdown(); });
             menu.Items.Add(new ToolStripSeparator());
             miAutoStart = new ToolStripMenuItem("Windows 시작 때 실행") { CheckOnClick = false };
             miAutoStart.Click += delegate
@@ -263,13 +293,13 @@ namespace SideMonitorSwitch
             tray = new NotifyIcon
             {
                 Icon = Theme.LoadAppIcon(),
-                Text = Theme.AppTitle + " · Copilot 키 = 퇴근",
+                Text = Theme.AppTitle + " · Copilot 퇴근 · Ctrl+Copilot 시작",   // 63자 이하
                 ContextMenuStrip = menu,
                 Visible = true
             };
             tray.MouseClick += delegate (object s, MouseEventArgs e) { if (e.Button == MouseButtons.Left) ShowFromTray(); };
 
-            CopilotKey.Pressed = delegate { OnUi(OnCopilotKey); };
+            CopilotKey.Pressed = delegate (bool ctrl) { OnUi(delegate { OnCopilotKey(ctrl); }); };
             CopilotKey.EscPressed = delegate { OnUi(delegate { CancelCountdown("취소했어요"); }); };
 
             // 훅은 이 UI 스레드의 메시지 루프에서 불린다. 생성자가 CreateGraphics 로 손잡이를 이미 만들었으므로 바로 건다.
@@ -284,7 +314,7 @@ namespace SideMonitorSwitch
                 {
                     e.Cancel = true;
                     Hide();
-                    if (!trayTipShown) { trayTipShown = true; Balloon("깜빡이는 알림 영역에서 계속 실행 중이에요. Copilot 키 = 퇴근", ToolTipIcon.Info); }
+                    if (!trayTipShown) { trayTipShown = true; Balloon("깜빡이는 알림 영역에서 계속 실행 중이에요. Copilot 키 = 퇴근, Ctrl + Copilot 키 = 작업 시작", ToolTipIcon.Info); }
                 }
             };
             FormClosed += delegate
@@ -355,15 +385,17 @@ namespace SideMonitorSwitch
 
         // ---------- Copilot 키 → 5초 카운트다운 → 퇴근 ----------
 
-        void OnCopilotKey()
+        // Copilot 키 = 퇴근(5초 카운트다운), Ctrl + Copilot 키 = 작업 시작(바로) (V_1.10)
+        void OnCopilotKey(bool ctrl)
         {
             if (countdown != null)
             {
-                // 카운트다운 중에 한 번 더 누르면 취소, 퇴근이 이미 진행 중이면 무시
+                // 카운트다운 중에 (Ctrl 과 함께든 아니든) 한 번 더 누르면 취소, 퇴근이 이미 진행 중이면 무시
                 if (CopilotKey.CaptureEsc) CancelCountdown("취소했어요");
                 return;
             }
-            BeginLeaveCountdown();
+            if (ctrl) TrayStartWork(true);
+            else BeginLeaveCountdown();
         }
 
         void BeginLeaveCountdown()
@@ -411,28 +443,41 @@ namespace SideMonitorSwitch
                     sceneSaved = SceneControl.Load();
                     if (r.Problems.Count > 0) Balloon("퇴근 일부만 됐어요: " + string.Join(", ", r.Problems.ToArray()), ToolTipIcon.Warning);
                     else if (r.HibernateFailed) Balloon("모니터는 껐지만 최대 절전 모드로 들어가지 못했어요", ToolTipIcon.Warning);
-                    else Balloon("최대 절전에서 돌아왔어요. 트레이 메뉴 '작업 시작'으로 되돌릴 수 있어요", ToolTipIcon.Info);
+                    else Balloon("최대 절전에서 돌아왔어요. Ctrl + Copilot 키로 작업을 시작하세요", ToolTipIcon.Info);
                     if (Visible && screen == Screen.Scene) Render();
                     RefreshAll();
                 });
             });
         }
 
-        void TrayStartWork()
+        CountdownForm startWin;
+
+        // fromKey = Ctrl + Copilot 키로 불렀을 때. 화면 가운데 초록 진행 창을 띄운다 (트레이 메뉴는 알림만)
+        void TrayStartWork(bool fromKey = false)
         {
+            if (startWin != null) return;   // 이미 작업 시작 중이면 또 누른 것은 무시
             if (busy || !SceneControl.TryBegin()) { Balloon("지금 다른 작업 중이에요", ToolTipIcon.Warning); return; }
-            Balloon("작업을 시작하는 중…", ToolTipIcon.None);
+            CountdownForm win = null;
+            if (fromKey) { win = startWin = CountdownForm.ForStart(); System.Media.SystemSounds.Asterisk.Play(); }
+            else Balloon("작업을 시작하는 중…", ToolTipIcon.None);
             ThreadPool.QueueUserWorkItem(delegate
             {
                 SceneResult r;
-                try { r = SceneControl.Start(delegate { }); }
+                try { r = SceneControl.Start(delegate (string t) { if (win != null) OnUi(delegate { if (!win.IsDisposed) win.ShowProgress(t); }); }); }
                 catch (Exception ex) { r = new SceneResult(); r.Problems.Add(ex.Message); }
                 finally { SceneControl.End(); }
                 OnUi(delegate
                 {
-                    if (r.Problems.Count > 0) Balloon("일부만 됐어요: " + string.Join(", ", r.Problems.ToArray()), ToolTipIcon.Warning);
-                    else Balloon(r.HadSave ? "✓ 작업을 시작했어요 · 퇴근 때 설정으로 되돌렸어요" : "✓ 모니터를 켰어요", ToolTipIcon.Info);
+                    bool ok = r.Problems.Count == 0;
+                    string text = ok ? (r.HadSave ? "퇴근 때 설정으로 되돌렸어요" : "모니터를 켰어요")
+                                     : string.Join(", ", r.Problems.ToArray());
+                    if (win != null && !win.IsDisposed) { win.FormClosed += delegate { startWin = null; }; win.ShowResult(ok, text); }
+                    else { startWin = null; Balloon(ok ? "✓ 작업을 시작했어요 · " + text : "일부만 됐어요: " + text, ok ? ToolTipIcon.Info : ToolTipIcon.Warning); }
                     RefreshAll();
+                    // 대기에서 깬 모니터는 몇 초 동안 '응답 없음'일 수 있어 한 번 더 새로 읽는다 (RunScene 과 같음)
+                    var again = new System.Windows.Forms.Timer { Interval = 5000 };
+                    again.Tick += delegate { again.Dispose(); RefreshAll(); };
+                    again.Start();
                 });
             });
         }
