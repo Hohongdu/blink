@@ -505,7 +505,7 @@ namespace SideMonitorSwitch
         bool writing;
         readonly object levelLock = new object();
 
-        readonly Label lblStep, lblQuestion, lblMessage, lblBack, lblAdvanced, lblMute;
+        readonly Label lblStep, lblQuestion, lblMessage, lblBack, lblHome, lblAdvanced, lblMute;
         readonly ChoiceCard[] cards = new ChoiceCard[3];
         readonly StatusChip chipLeft, chipRight;
         readonly Timer messageTimer = new Timer { Interval = 5000 };
@@ -538,7 +538,10 @@ namespace SideMonitorSwitch
             // 위쪽 줄: 왼쪽 = 뒤로, 오른쪽 = "n / 3 단계 이름" + 진행 막대 (막대는 OnPaint 에서 그린다)
             lblBack = AddLink("←  뒤로", 14, 13, 90, 28, delegate { GoBack(); });
             lblBack.TextAlign = ContentAlignment.MiddleLeft;
-            lblStep = AddLabel("", 10f, FontStyle.Regular, Theme.TextDim, 130, 15, 232, 24, ContentAlignment.MiddleRight);
+            // 처음으로 (V_1.11): 2단계 이상 들어간 화면에서 한 번에 첫 화면으로. Home 키와 같다
+            lblHome = AddLink("⌂  처음", 104, 13, 84, 28, delegate { GoHome(); });
+            lblHome.TextAlign = ContentAlignment.MiddleLeft;
+            lblStep = AddLabel("", 10f, FontStyle.Regular, Theme.TextDim, 196, 15, 166, 24, ContentAlignment.MiddleRight);
             lblQuestion = AddLabel("", 17f, FontStyle.Bold, Theme.Text, 17, 42, 436, 44, ContentAlignment.MiddleLeft);
 
             for (int i = 0; i < 3; i++)
@@ -733,6 +736,7 @@ namespace SideMonitorSwitch
         {
             if (keyData == Keys.Escape) { GoBack(); return true; }
             if (ActiveControl is TextBox) return base.ProcessCmdKey(ref msg, keyData);   // 숫자 입력 중에는 글자로
+            if (keyData == Keys.Home) { GoHome(); return true; }
 
             if (screen == Screen.Advanced)
             {
@@ -771,6 +775,15 @@ namespace SideMonitorSwitch
                 case Screen.VolumeLevel: case Screen.Output: ShowScreen(Screen.SoundKind); break;
                 case Screen.Advanced: ShowScreen(advancedFrom); break;
             }
+        }
+
+        // 2단계 이상 깊은 화면 (밝기 단계 · 음량 단계 · 출력 장치 · 고급 · 모니터 고르기). 1단계 화면은 뒤로 = 처음이라 처음 단추를 숨긴다
+        bool IsDeepScreen { get { return screen != Screen.Mode && screen != Screen.Scene && StepIndex >= 2; } }
+
+        void GoHome()
+        {
+            if (busy || screen == Screen.Mode) return;
+            ShowScreen(Screen.Mode);
         }
 
         // ================= 화면 전환 =================
@@ -835,6 +848,7 @@ namespace SideMonitorSwitch
             bool adv = screen == Screen.Advanced;
             foreach (var c in advancedControls) c.Visible = adv;
             lblBack.Visible = screen != Screen.Mode && !busy;
+            lblHome.Visible = IsDeepScreen && !busy;
             bool morePages = screen == Screen.Output && OutputPages > 1;
             lblAdvanced.Visible = IsLevelScreen || morePages;
             lblAdvanced.Text = morePages ? "다른 장치  ›" : "고급 설정  ›";
@@ -1349,7 +1363,7 @@ namespace SideMonitorSwitch
             var card = cards[index];
             for (int i = 0; i < 3; i++) if (i != index) cards[i].Enabled = false;
             card.Busy = true;
-            lblBack.Visible = false;
+            lblBack.Visible = false; lblHome.Visible = false;
 
             ThreadPool.QueueUserWorkItem(delegate
             {
@@ -1386,7 +1400,7 @@ namespace SideMonitorSwitch
         void ExecutePower(int sideNo, bool on)
         {
             busy = true;
-            lblBack.Visible = false;
+            lblBack.Visible = false; lblHome.Visible = false;
             var chosen = cards[sideNo - 1];
             var other = cards[sideNo == 1 ? 1 : 0];
             other.Enabled = false;
@@ -1452,7 +1466,7 @@ namespace SideMonitorSwitch
             // Copilot 키 · 트레이 메뉴로 장면이 이미 실행 중이면 겹치지 않게 (V_1.9)
             if (!SceneControl.TryBegin()) { ShowMessage("다른 장면이 실행 중이에요. 끝난 뒤 다시 눌러 주세요.", Theme.Warn, true); return; }
             busy = true;
-            lblBack.Visible = false;
+            lblBack.Visible = false; lblHome.Visible = false;
             var chosen = cards[start ? 0 : 1];
             cards[start ? 1 : 0].Enabled = false;
             chosen.Busy = true;
