@@ -1,0 +1,28 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- 깜빡이 macOS 판 (Apple Silicon). 화면은 Avalonia, 장치 제어는 macOS 시스템 기능을 직접 호출.
+       Windows 에서 dotnet run 하면 가짜 장치(DemoBackend)로 화면만 미리 볼 수 있다.
+       Mac 용 빌드·포장은 build_mac.ps1 -->
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <LangVersion>latest</LangVersion>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AssemblyName>Kkambbagi</AssemblyName>
+    <RootNamespace>Kkambbagi</RootNamespace>
+    <Product>깜빡이</Product>
+    <!-- Mac 판 버전: 실제 Mac 에서 시험하기 전까지 0.x (시험판) -->
+    <Version>0.3.0</Version>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <ApplicationIcon>..\app.ico</ApplicationIcon>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Avalonia.Desktop" Version="11.3.23" />
+    <PackageReference Include="Avalonia.Themes.Fluent" Version="11.3.23" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <EmbeddedResource Include="..\app.ico" LogicalName="app.ico" />
+  </ItemGroup>
+</Project>
