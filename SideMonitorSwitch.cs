@@ -28,8 +28,8 @@ using System.Windows.Forms;
 [assembly: System.Reflection.AssemblyTitle("깜빡이")]
 [assembly: System.Reflection.AssemblyProduct("깜빡이")]
 // 버전은 여기 두 줄만 바꾼다 (창 제목 'V_1.3' 도 여기서 만들어진다). 실행 파일 이름은 늘 깜빡이.exe
-[assembly: System.Reflection.AssemblyFileVersion("1.11.0.0")]
-[assembly: System.Reflection.AssemblyVersion("1.11.0.0")]
+[assembly: System.Reflection.AssemblyFileVersion("2.0.0.0")]
+[assembly: System.Reflection.AssemblyVersion("2.0.0.0")]
 
 namespace SideMonitorSwitch
 {

@@ -169,7 +169,7 @@ namespace SideMonitorSwitch
             ForeColor = Theme.Text;
             AutoScaleMode = AutoScaleMode.None;
             ClientSize = new Size(S(380), S(150));
-            var wa = System.Windows.Forms.Screen.PrimaryScreen.WorkingArea;   // Screen 은 이 앱의 화면 열거형과 이름이 겹친다
+            var wa = System.Windows.Forms.Screen.PrimaryScreen.WorkingArea;
             Location = new Point(wa.Left + (wa.Width - Width) / 2, wa.Top + (wa.Height - Height) / 2);
 
             lblNum = new Label { Text = left.ToString(), Font = new Font(Theme.NumberFont, 34f, FontStyle.Bold), ForeColor = Theme.Off, BackColor = Color.Transparent,
@@ -427,6 +427,7 @@ namespace SideMonitorSwitch
                 Balloon("다른 장면이 실행 중이라 퇴근하지 않았어요", ToolTipIcon.Warning);
                 return;
             }
+            Render();   // 대시보드 잠금 (V_2)
             var cd = countdown;
             cd.ShowProgress("시작하는 중…");
             ThreadPool.QueueUserWorkItem(delegate
@@ -440,11 +441,10 @@ namespace SideMonitorSwitch
                 {
                     if (!cd.IsDisposed) cd.Close();
                     countdown = null;
-                    sceneSaved = SceneControl.Load();
                     if (r.Problems.Count > 0) Balloon("퇴근 일부만 됐어요: " + string.Join(", ", r.Problems.ToArray()), ToolTipIcon.Warning);
                     else if (r.HibernateFailed) Balloon("모니터는 껐지만 최대 절전 모드로 들어가지 못했어요", ToolTipIcon.Warning);
                     else Balloon("최대 절전에서 돌아왔어요. Ctrl + Copilot 키로 작업을 시작하세요", ToolTipIcon.Info);
-                    if (Visible && screen == Screen.Scene) Render();
+                    Render();
                     RefreshAll();
                 });
             });
@@ -457,6 +457,7 @@ namespace SideMonitorSwitch
         {
             if (startWin != null) return;   // 이미 작업 시작 중이면 또 누른 것은 무시
             if (busy || !SceneControl.TryBegin()) { Balloon("지금 다른 작업 중이에요", ToolTipIcon.Warning); return; }
+            Render();   // 대시보드 잠금 (V_2)
             CountdownForm win = null;
             if (fromKey) { win = startWin = CountdownForm.ForStart(); System.Media.SystemSounds.Asterisk.Play(); }
             else Balloon("작업을 시작하는 중…", ToolTipIcon.None);
