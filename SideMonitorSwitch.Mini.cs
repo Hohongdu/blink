@@ -1,0 +1,488 @@
+// 깜빡이 미니 위젯 (V_2.1, V_2.2 · V_2.3 에서 간소화)
+//   떠 있는 위젯: 메인 창을 최소화하면 나타나는 작은 창. 항상 위에 있고, 윗줄을 끌어 옮기면 화면 가장자리에 붙는다.
+//                 눌러도 포커스를 빼앗지 않는다 (쓰던 창의 글자 입력이 끊기지 않게).
+//   트레이 팝업: 알림 영역 아이콘을 왼쪽 클릭하면 작업 표시줄 옆에 뜨고, 다른 곳을 누르면 닫힌다.
+//   두 창 모두 그림 단추 3개만: 왼쪽 모니터 · 오른쪽 모니터 켜기/끄기, 소리 켜기/음소거. 그림을 누르면 바뀐다 (V_2.3)
+//   밝기 · 음량 · 출력 장치 · 장면은 큰 창에서. 상태 · 장치 조작은 모두 MainForm 이 맡는다.
+using System;
+using System.Drawing;
+using System.Runtime.InteropServices;
+using System.Windows.Forms;
+using Microsoft.Win32;
+
+namespace SideMonitorSwitch
+{
+    // 미니 창의 스위치 한 줄
+    class MiniRow
+    {
+        public string Glyph, Name, Status;
+        public Color StatusColor;
+        public bool Present = true;   // 모니터를 찾았는지 (못 찾으면 스위치 없음)
+        public bool On, Known;        // 스위치 위치 / 상태를 알고 있는지
+        public bool Busy;             // 이 줄의 장치를 바꾸는 중
+    }
+
+    // 미니 위젯 위치 · 켜짐 기억 (HKCU\Software\Kkambbagi)
+    static class MiniSettings
+    {
+        const string KeyPath = @"Software\Kkambbagi";
+
+        public static int Get(string name, int def)
+        {
+            try
+            {
+                using (var k = Registry.CurrentUser.OpenSubKey(KeyPath))
+                {
+                    object v = k == null ? null : k.GetValue(name);
+                    return v is int ? (int)v : def;
+                }
+            }
+            catch { return def; }
+        }
+
+        public static void Set(string name, int value)
+        {
+            try { using (var k = Registry.CurrentUser.CreateSubKey(KeyPath)) k.SetValue(name, value, RegistryValueKind.DWord); }
+            catch { }
+        }
+    }
+
+    // 그림 단추 3개만 있는 작은 막대 (V_2.3): [⋮⋮] [왼쪽 모니터] [오른쪽 모니터] [소리]
+    //   그림을 누르면 켜기/끄기 · 음소거. 켜짐 = 색 있는 그림, 꺼짐 = 흐린 그림, 응답 없음 = 주황 테두리.
+    //   왼쪽 손잡이(⋮⋮)를 끌어 옮기고, 두 번 누르면 큰 창. 오른쪽 클릭 = 큰 창 열기 · 위젯 끄기.
+    class MiniForm : Form
+    {
+        [DllImport("user32.dll")] static extern bool ReleaseCapture();
+        [DllImport("user32.dll")] static extern IntPtr SendMessage(IntPtr h, int msg, IntPtr w, IntPtr l);
+
+        public readonly bool Floating;   // true = 떠 있는 위젯, false = 트레이 팝업
+        readonly float u;                // 화면 배율
+        MiniRow[] rows = new MiniRow[0];
+        bool locked;
+        float spin;
+        readonly Timer spinTimer = new Timer { Interval = 30 };
+        readonly ToolTip tip = new ToolTip { InitialDelay = 400, ShowAlways = true };
+        readonly ContextMenuStrip menu = new ContextMenuStrip();
+        DateTime hiddenAt = DateTime.MinValue;
+        int hot = -1, down = -1;          // 단추 번호, -2 = 손잡이
+        string tipText;
+
+        public event Action ExpandClicked, CloseClicked, Hovered;
+        public event Action<int> RowClicked;   // 0 왼쪽 모니터, 1 오른쪽 모니터, 2 소리
+
+        // 설계 단위 (화면 배율을 곱해 그린다)
+        const float Pad = 6, GripW = 16, Btn = 40, Gap = 4;
+        static float DesignW { get { return Pad + GripW + Gap + 3 * Btn + 2 * Gap + Pad; } }
+        static float DesignH { get { return Pad + Btn + Pad; } }
+
+        public MiniForm(bool floating, float scale)
+        {
+            Floating = floating;
+            u = scale;
+            Text = Theme.AppTitle;
+            FormBorderStyle = FormBorderStyle.None;
+            ShowInTaskbar = false;
+            StartPosition = FormStartPosition.Manual;
+            TopMost = true;
+            BackColor = Theme.Surface;
+            AutoScaleMode = AutoScaleMode.None;
+            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer |
+                     ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
+            ClientSize = new Size(Px(DesignW), Px(DesignH));
+            spinTimer.Tick += delegate { spin = (spin + 14) % 360; Invalidate(); };
+
+            menu.Renderer = new DarkMenuRenderer();
+            menu.Font = new Font(Theme.UiFont, 10f);
+            menu.Items.Add("큰 창 열기", null, delegate { var a = ExpandClicked; if (a != null) a(); });
+            if (floating) menu.Items.Add("위젯 끄기", null, delegate { var a = CloseClicked; if (a != null) a(); });
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing) { spinTimer.Dispose(); tip.Dispose(); menu.Dispose(); }
+            base.Dispose(disposing);
+        }
+
+        int Px(float v) { return (int)Math.Round(v * u); }
+        RectangleF D(float x, float y, float w, float h) { return new RectangleF(x * u, y * u, w * u, h * u); }
+
+        protected override bool ShowWithoutActivation { get { return Floating; } }
+
+        protected override CreateParams CreateParams
+        {
+            get
+            {
+                var cp = base.CreateParams;
+                cp.ExStyle |= 0x80;                       // WS_EX_TOOLWINDOW: Alt+Tab · 작업 표시줄에 안 나옴
+                if (Floating) cp.ExStyle |= 0x08000000;   // WS_EX_NOACTIVATE: 눌러도 포커스를 빼앗지 않음
+                cp.ClassStyle |= 0x20000;                 // CS_DROPSHADOW
+                return cp;
+            }
+        }
+
+        protected override void OnHandleCreated(EventArgs e)
+        {
+            base.OnHandleCreated(e);
+            try
+            {
+                int dark = 1; Native.DwmSetWindowAttribute(Handle, Native.DWMWA_USE_IMMERSIVE_DARK_MODE, ref dark, sizeof(int));
+                int round = 2; Native.DwmSetWindowAttribute(Handle, 33, ref round, sizeof(int));   // Windows 11 둥근 모서리
+            }
+            catch { }
+        }
+
+        protected override void WndProc(ref Message m)
+        {
+            // 떠 있는 위젯은 눌러도 활성화되지 않는다 (MA_NOACTIVATE)
+            if (Floating && m.Msg == 0x21) { m.Result = (IntPtr)3; return; }
+            // 손잡이를 두 번 누르면 큰 창 (끌기용으로 제목 표시줄처럼 다루므로 비클라이언트 두 번 클릭으로 온다)
+            if (m.Msg == 0xA3) { var a = ExpandClicked; if (a != null) a(); return; }
+            base.WndProc(ref m);
+            // 끌어 옮기기가 끝나면 가장자리에 붙이고 위치를 기억한다
+            if (Floating && m.Msg == 0x232) SnapToEdge();
+        }
+
+        // 팝업: 다른 곳을 누르면 닫힌다 (오른쪽 클릭 메뉴가 열려 있을 때는 제외)
+        protected override void OnDeactivate(EventArgs e)
+        {
+            base.OnDeactivate(e);
+            if (!Floating && Visible && !menu.Visible) { Hide(); hiddenAt = DateTime.Now; }
+        }
+
+        // 트레이 아이콘을 눌러 팝업이 닫힌 직후의 같은 클릭으로 다시 열리지 않게
+        public bool JustHidden { get { return (DateTime.Now - hiddenAt).TotalMilliseconds < 400; } }
+
+        // ---------------- 내용 ----------------
+
+        public void SetData(MiniRow[] newRows, string sub, bool isLocked)
+        {
+            rows = newRows;
+            locked = isLocked;
+            bool anyBusy = false;
+            foreach (var r in rows) if (r.Busy) anyBusy = true;
+            if (anyBusy) spinTimer.Start(); else spinTimer.Stop();
+            if (hot >= 0 && hot < rows.Length) ShowTip(hot);   // 상태가 바뀌면 떠 있는 설명도 바꾼다
+            Invalidate();
+        }
+
+        // ---------------- 위치 ----------------
+
+        public void PlaceFloating()
+        {
+            int x = MiniSettings.Get("MiniX", int.MinValue), y = MiniSettings.Get("MiniY", int.MinValue);
+            bool onScreen = false;
+            if (x != int.MinValue)
+                foreach (var s in System.Windows.Forms.Screen.AllScreens)
+                    if (s.WorkingArea.Contains(new Point(x + Width / 2, y + Height / 2))) onScreen = true;
+            if (!onScreen)
+            {
+                var wa = System.Windows.Forms.Screen.PrimaryScreen.WorkingArea;
+                x = wa.Right - Width - Px(16);
+                y = wa.Bottom - Height - Px(16);
+            }
+            Location = new Point(x, y);
+        }
+
+        void SnapToEdge()
+        {
+            var wa = System.Windows.Forms.Screen.FromRectangle(Bounds).WorkingArea;
+            int snap = Px(28), gap = Px(8);
+            int x = Left, y = Top;
+            if (x - wa.Left < snap) x = wa.Left + gap;
+            if (wa.Right - (x + Width) < snap) x = wa.Right - Width - gap;
+            if (y - wa.Top < snap) y = wa.Top + gap;
+            if (wa.Bottom - (y + Height) < snap) y = wa.Bottom - Height - gap;
+            Location = new Point(x, y);
+            MiniSettings.Set("MiniX", x);
+            MiniSettings.Set("MiniY", y);
+        }
+
+        // 팝업: 마우스가 있는 화면의 작업 표시줄 쪽 모서리 (보통 오른쪽 아래)
+        public void ShowPopup()
+        {
+            var scr = System.Windows.Forms.Screen.FromPoint(Cursor.Position);
+            Rectangle wa = scr.WorkingArea, b = scr.Bounds;
+            int gap = Px(12);
+            int x = wa.Right - Width - gap, y = wa.Bottom - Height - gap;
+            if (wa.Top > b.Top) y = wa.Top + gap;                     // 작업 표시줄이 위
+            if (wa.Left > b.Left) x = wa.Left + gap;                  // 작업 표시줄이 왼쪽
+            Location = new Point(x, y);
+            Show();
+            Activate();
+        }
+
+        // ---------------- 배치 ----------------
+
+        RectangleF GripRect { get { return D(Pad, Pad, GripW, Btn); } }
+        RectangleF ButtonRect(int i) { return D(Pad + GripW + Gap + i * (Btn + Gap), Pad, Btn, Btn); }
+
+        // -2 = 손잡이, 0~2 = 단추, -1 = 없음
+        int HitTest(Point p)
+        {
+            if (GripRect.Contains(p)) return -2;
+            for (int i = 0; i < rows.Length; i++) if (ButtonRect(i).Contains(p)) return i;
+            return -1;
+        }
+
+        // ---------------- 그리기 ----------------
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            var g = e.Graphics;
+            Theme.Prepare(g);
+            g.Clear(Theme.Surface);
+
+            // 손잡이 ⋮⋮ (점 6개)
+            var gr = GripRect;
+            float d = 3 * u;
+            using (var b = new SolidBrush(hot == -2 ? Theme.TextDim : Theme.TextFaint))
+                for (int c = 0; c < 2; c++)
+                    for (int r = 0; r < 3; r++)
+                        g.FillEllipse(b, gr.X + gr.Width / 2 - 4 * u + c * 5 * u, gr.Y + gr.Height / 2 - 8 * u + r * 6.5f * u, d, d);
+
+            for (int i = 0; i < rows.Length; i++) PaintButton(g, i);
+
+            Theme.StrokeRound(g, new RectangleF(0.5f, 0.5f, Width - 1, Height - 1), 8 * u, Theme.Border, Math.Max(1f, u));
+        }
+
+        void PaintButton(Graphics g, int i)
+        {
+            var r = rows[i];
+            var br = ButtonRect(i);
+            bool sound = i == 2;
+            Color accent = sound ? Theme.Sound : Theme.Light;
+            bool isHot = hot == i && !locked && r.Present;
+
+            Color fill = Theme.Inset, stroke = Theme.Border, glyphC = Theme.TextFaint;
+            if (!r.Present) { }
+            else if (!r.Known) { stroke = Theme.Warn; glyphC = Theme.Warn; }
+            else if (r.On) { fill = Theme.Mix(Theme.Surface, accent, 0.2f); stroke = accent; glyphC = accent; }
+            else if (sound) { fill = Theme.Mix(Theme.Surface, Theme.Off, 0.18f); stroke = Theme.Off; glyphC = Theme.Off; }   // 음소거
+            if (isHot) fill = Theme.Mix(fill, Color.White, 0.08f);
+            if (locked && !r.Busy) { fill = Theme.Mix(fill, Theme.Surface, 0.5f); glyphC = Theme.Mix(glyphC, Theme.Surface, 0.4f); }
+
+            Theme.FillRound(g, br, 9 * u, fill);
+            Theme.StrokeRound(g, br, 9 * u, isHot ? Theme.Text : stroke, Math.Max(1f, u));
+            if (sound) Theme.DrawGlyph(g, r.Glyph, 17 * u, glyphC, br);
+            else
+            {
+                // 모니터 그림은 왼쪽 위로 조금 옮기고, 오른쪽 아래에 두 모니터를 구분하는 작은 글자 (왼 / 오)
+                Theme.DrawGlyph(g, r.Glyph, 16 * u, glyphC, new RectangleF(br.X - 4 * u, br.Y - 3 * u, br.Width, br.Height));
+                Theme.DrawText(g, i == 0 ? "왼" : "오", Theme.UiFont, 8f * u, FontStyle.Bold, glyphC,
+                               new RectangleF(br.X, br.Bottom - 14 * u, br.Width - 3 * u, 12 * u), StringAlignment.Far);
+            }
+
+            if (r.Busy)
+            {
+                float w = Math.Max(2f, 2.2f * u);
+                var ring = br; ring.Inflate(-3 * u, -3 * u);
+                using (var arc = new Pen(accent, w) { StartCap = System.Drawing.Drawing2D.LineCap.Round, EndCap = System.Drawing.Drawing2D.LineCap.Round })
+                    g.DrawArc(arc, ring, spin, 90);
+            }
+        }
+
+        // ---------------- 마우스 ----------------
+
+        void ShowTip(int i)
+        {
+            if (i < 0 || i >= rows.Length) { tip.Hide(this); tipText = null; return; }
+            var r = rows[i];
+            string text = r.Name + " · " + r.Status + (r.Present && !locked ? (i == 2 ? "  (누르면 " + (r.On ? "음소거" : "소리 켜기") + ")" : "  (누르면 " + (r.On ? "끄기" : "켜기") + ")") : "");
+            if (text == tipText) return;
+            tipText = text;
+            var br = ButtonRect(i);
+            tip.Show(text, this, (int)br.X, (int)(br.Bottom + 6 * u), 3000);
+        }
+
+        protected override void OnMouseMove(MouseEventArgs e)
+        {
+            base.OnMouseMove(e);
+            int part = HitTest(e.Location);
+            if (part == hot) return;
+            hot = part;
+            Cursor = part == -2 && Floating ? Cursors.SizeAll : part >= 0 && !locked && rows[part].Present ? Cursors.Hand : Cursors.Default;
+            ShowTip(part);
+            Invalidate();
+        }
+
+        protected override void OnMouseEnter(EventArgs e)
+        {
+            base.OnMouseEnter(e);
+            var a = Hovered; if (a != null) a();
+        }
+
+        protected override void OnMouseLeave(EventArgs e)
+        {
+            base.OnMouseLeave(e);
+            hot = -1; ShowTip(-1); Invalidate();
+        }
+
+        protected override void OnMouseDown(MouseEventArgs e)
+        {
+            base.OnMouseDown(e);
+            if (e.Button == MouseButtons.Right) { menu.Show(this, e.Location); return; }
+            if (e.Button != MouseButtons.Left) return;
+            int part = HitTest(e.Location);
+            if (part == -2 && e.Clicks >= 2) { var a = ExpandClicked; if (a != null) a(); return; }   // 손잡이 두 번 클릭 = 큰 창
+            if (part == -2)
+            {
+                // 손잡이를 끌면 창을 옮긴다 (제목 표시줄을 잡은 것처럼). 팝업은 옮기지 않고 두 번 클릭만 받는다.
+                ReleaseCapture();
+                SendMessage(Handle, 0xA1, (IntPtr)2, IntPtr.Zero);
+                return;
+            }
+            down = part;
+        }
+
+        protected override void OnMouseUp(MouseEventArgs e)
+        {
+            base.OnMouseUp(e);
+            int part = HitTest(e.Location);
+            int was = down;
+            down = -1;
+            if (e.Button != MouseButtons.Left || part != was || part < 0 || locked || !rows[part].Present) return;
+            var a = RowClicked; if (a != null) a(part);
+        }
+    }
+
+    // ---------------- 메인 창 쪽: 미니 위젯 · 트레이 팝업 연결 ----------------
+    partial class MainForm
+    {
+        MiniForm floating, popup;
+        DateTime lastMiniRefresh = DateTime.MinValue;
+
+        // 미니 위젯을 쓰는지 (최소화하면 켜지고, 위젯의 ✕ 로 꺼진다. 다음 실행 때도 기억)
+        static bool MiniOn
+        {
+            get { return MiniSettings.Get("MiniOn", 0) == 1; }
+            set { MiniSettings.Set("MiniOn", value ? 1 : 0); }
+        }
+
+        void SetupMini()
+        {
+            floating = MakeMini(true);
+            popup = MakeMini(false);
+            UpdateMinis();
+
+            // 최소화 = 미니 위젯으로 바꾸기
+            Resize += delegate
+            {
+                if (WindowState != FormWindowState.Minimized) return;
+                MiniOn = true;
+                BeginInvoke((MethodInvoker)delegate { Hide(); WindowState = FormWindowState.Normal; });
+            };
+            // 큰 창이 보이면 위젯은 숨고, 큰 창이 숨으면(최소화 · X · Esc) 위젯이 나온다
+            VisibleChanged += delegate { UpdateFloating(); };
+            FormClosed += delegate { floating.Dispose(); popup.Dispose(); };
+            // 트레이로 시작했을 때도 위젯을 쓰고 있었다면 띄운다
+            BeginInvoke((MethodInvoker)UpdateFloating);
+        }
+
+        MiniForm MakeMini(bool isFloating)
+        {
+            var m = new MiniForm(isFloating, scale);
+            m.RowClicked += delegate (int row) { MiniToggle(row); };
+            m.ExpandClicked += delegate { popup.Hide(); ShowFromTray(); };
+            m.CloseClicked += delegate { MiniOn = false; UpdateFloating(); };
+            m.Hovered += delegate { RefreshSoon(); };
+            return m;
+        }
+
+        // 위젯에 마우스를 올리면 상태를 새로 읽는다 (5초에 한 번까지: DDC 명령을 너무 자주 보내지 않게)
+        void RefreshSoon()
+        {
+            if ((DateTime.Now - lastMiniRefresh).TotalSeconds < 5) return;
+            lastMiniRefresh = DateTime.Now;
+            RefreshAll();
+        }
+
+        void UpdateFloating()
+        {
+            if (floating == null || IsDisposed) return;
+            bool want = MiniOn && !Visible;
+            if (want && !floating.Visible)
+            {
+                floating.PlaceFloating();
+                floating.Show();
+                RefreshSoon();
+            }
+            else if (!want && floating.Visible) floating.Hide();
+        }
+
+        // 트레이 아이콘 왼쪽 클릭: 팝업 열기/닫기
+        void TogglePopup()
+        {
+            if (popup == null) return;
+            if (popup.Visible) { popup.Hide(); return; }
+            if (popup.JustHidden) return;   // 이 클릭으로 팝업이 막 닫혔다
+            popup.ShowPopup();
+            RefreshSoon();
+        }
+
+        // 트레이 메뉴 "미니 위젯": 켜면 큰 창을 숨기고 위젯을 띄운다
+        void ToggleMiniFromMenu()
+        {
+            MiniOn = !MiniOn;
+            if (MiniOn && Visible) Hide();
+            UpdateFloating();
+        }
+
+        // 0 왼쪽 모니터, 1 오른쪽 모니터, 2 소리
+        void MiniToggle(int row)
+        {
+            if (row < 2) TogglePower(row + 1);
+            else ToggleMute();
+        }
+
+        // Render() 끝에서 불린다: 대시보드와 같은 상태를 미니 창에도
+        void UpdateMinis()
+        {
+            if (floating == null) return;
+            bool lockAll = busy || SceneControl.Running || !loaded;
+            string sub = SceneControl.Running ? "장면을 실행하는 중…" : MiniSummary();
+            floating.SetData(BuildMiniRows(), sub, lockAll);
+            popup.SetData(BuildMiniRows(), sub, lockAll);
+        }
+
+        // 미니 창 윗줄은 좁으므로 짧게
+        string MiniSummary()
+        {
+            if (!loaded) return "상태 확인 중…";
+            if (busy) return "바꾸는 중…";
+            int on = 0;
+            foreach (var kv in powers) if (kv.Value == 1) on++;
+            return sides.Count == 0 ? "모니터를 찾지 못했어요" : "모니터 " + on + "/" + sides.Count + "대 켜짐";
+        }
+
+        MiniRow[] BuildMiniRows()
+        {
+            var list = new MiniRow[3];
+            for (int side = 1; side <= 2; side++)
+            {
+                int p = -1;
+                bool present = sides.ContainsKey(side);
+                if (present && !powers.TryGetValue(side, out p)) p = -1;
+                var r = new MiniRow
+                {
+                    Glyph = Glyph.Monitor, Name = Names.Monitor(side),
+                    Present = present || !loaded, On = p == 1, Known = p >= 1,
+                    Busy = tiles[side == 1 ? 0 : 2].Busy
+                };
+                if (!loaded) { r.Status = "확인 중…"; r.StatusColor = Theme.TextFaint; }
+                else if (!present) { r.Status = "연결 안 됨"; r.StatusColor = Theme.TextFaint; }
+                else { r.Status = MonitorControl.PowerText(p); r.StatusColor = Theme.StateColor(p); }
+                list[side - 1] = r;
+            }
+            // 소리: 스위치 켜짐 = 소리 남, 꺼짐 = 음소거
+            bool known = volume >= 0;
+            list[2] = new MiniRow
+            {
+                Glyph = muted ? Glyph.Mute : Glyph.Volume, Name = "소리",
+                Present = true, On = !muted, Known = known || !loaded,
+                Status = !loaded ? "확인 중…" : !known ? "응답 없음" : muted ? "음소거" : "켜짐 · " + DefaultOutputShort(),
+                StatusColor = !loaded ? Theme.TextFaint : !known ? Theme.Warn : muted ? Theme.Off : Theme.On
+            };
+            return list;
+        }
+    }
+}

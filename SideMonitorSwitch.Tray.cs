@@ -259,7 +259,7 @@ namespace SideMonitorSwitch
     partial class MainForm
     {
         NotifyIcon tray;
-        ToolStripMenuItem miAutoStart;
+        ToolStripMenuItem miAutoStart, miMini;
         CountdownForm countdown;
         bool startHidden, reallyExit, trayTipShown;
         EventWaitHandle showEvent, quitEvent;
@@ -279,6 +279,9 @@ namespace SideMonitorSwitch
             menu.Items.Add("작업 시작  (Ctrl + Copilot)", null, delegate { TrayStartWork(); });
             menu.Items.Add("퇴근 5초 뒤  (Copilot)", null, delegate { BeginLeaveCountdown(); });
             menu.Items.Add(new ToolStripSeparator());
+            miMini = new ToolStripMenuItem("미니 위젯");
+            miMini.Click += delegate { ToggleMiniFromMenu(); };
+            menu.Items.Add(miMini);
             miAutoStart = new ToolStripMenuItem("Windows 시작 때 실행") { CheckOnClick = false };
             miAutoStart.Click += delegate
             {
@@ -288,7 +291,7 @@ namespace SideMonitorSwitch
             };
             menu.Items.Add(miAutoStart);
             menu.Items.Add("종료", null, delegate { ExitApp(); });
-            menu.Opening += delegate { miAutoStart.Checked = AutoStart.IsOn; };
+            menu.Opening += delegate { miAutoStart.Checked = AutoStart.IsOn; miMini.Checked = MiniOn; };
 
             tray = new NotifyIcon
             {
@@ -297,7 +300,8 @@ namespace SideMonitorSwitch
                 ContextMenuStrip = menu,
                 Visible = true
             };
-            tray.MouseClick += delegate (object s, MouseEventArgs e) { if (e.Button == MouseButtons.Left) ShowFromTray(); };
+            // 왼쪽 클릭 = 미니 팝업 (V_2.1). 큰 창은 팝업의 ⤢ 단추나 메뉴 '열기'
+            tray.MouseClick += delegate (object s, MouseEventArgs e) { if (e.Button == MouseButtons.Left) TogglePopup(); };
 
             CopilotKey.Pressed = delegate (bool ctrl) { OnUi(delegate { OnCopilotKey(ctrl); }); };
             CopilotKey.EscPressed = delegate { OnUi(delegate { CancelCountdown("취소했어요"); }); };
@@ -329,6 +333,8 @@ namespace SideMonitorSwitch
             // 다른 깜빡이(두 번째 실행 · 빌드 스크립트)가 보낸 신호를 기다린다
             WaitForSignal(showEvent, delegate { ShowFromTray(); });
             WaitForSignal(quitEvent, delegate { ExitApp(); });
+
+            SetupMini();
         }
 
         void WaitForSignal(EventWaitHandle ev, MethodInvoker action)
@@ -365,6 +371,7 @@ namespace SideMonitorSwitch
 
         void ShowFromTray()
         {
+            if (popup != null) popup.Hide();
             Show();
             if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
             Activate();
