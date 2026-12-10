@@ -28,8 +28,8 @@ using System.Windows.Forms;
 [assembly: System.Reflection.AssemblyTitle("깜빡이")]
 [assembly: System.Reflection.AssemblyProduct("깜빡이")]
 // 버전은 여기 두 줄만 바꾼다 (창 제목 'V_1.3' 도 여기서 만들어진다). 실행 파일 이름은 늘 깜빡이.exe
-[assembly: System.Reflection.AssemblyFileVersion("1.8.0.0")]
-[assembly: System.Reflection.AssemblyVersion("1.8.0.0")]
+[assembly: System.Reflection.AssemblyFileVersion("1.10.0.0")]
+[assembly: System.Reflection.AssemblyVersion("1.10.0.0")]
 
 namespace SideMonitorSwitch
 {
@@ -345,10 +345,26 @@ namespace SideMonitorSwitch
         {
             Native.AttachConsole(-1);   // 명령 프롬프트/PowerShell에서 실행했을 때 그 창에 출력
             Console.WriteLine();
-            var sides = MonitorControl.FindSideMonitors();
-
             string cmd = args.Length > 0 ? args[0].ToLowerInvariant() : "";
             int level;
+
+            // quit : 트레이에 떠 있는 깜빡이를 끈다 (빌드 스크립트가 패치 전에 씀, V_1.9)
+            if (args.Length == 1 && cmd == "quit")
+            {
+                bool sent = SingleInstance.Signal(SingleInstance.QuitEventName);
+                Console.WriteLine(sent ? "실행 중인 깜빡이에 종료를 알렸습니다" : "실행 중인 깜빡이가 없습니다");
+                return sent ? 0 : 5;
+            }
+
+            // autostart on|off : Windows 시작 때 트레이로 실행
+            if (args.Length == 2 && cmd == "autostart" && (args[1] == "on" || args[1] == "off"))
+            {
+                bool ok = AutoStart.Set(args[1] == "on");
+                Console.WriteLine("Windows 시작 때 실행: " + (AutoStart.IsOn ? "켬" : "끔") + (ok ? "" : " (바꾸지 못함)"));
+                return ok ? 0 : 1;
+            }
+
+            var sides = MonitorControl.FindSideMonitors();
 
             if (args.Length == 1 && cmd == "status")
             {
@@ -454,6 +470,8 @@ namespace SideMonitorSwitch
             Console.WriteLine("        깜빡이.exe mvol <1|2> <0~100>     모니터 자체 스피커 음량");
             Console.WriteLine("        깜빡이.exe out [번호]             출력 장치 목록 / 바꾸기");
             Console.WriteLine("        깜빡이.exe scene <1=작업 시작|2=퇴근> [nosleep]");
+            Console.WriteLine("        깜빡이.exe autostart <on|off>      Windows 시작 때 트레이로 실행");
+            Console.WriteLine("        깜빡이.exe quit                    트레이의 깜빡이 끄기");
             Console.WriteLine("        깜빡이.exe status");
             return 2;
         }
@@ -485,11 +503,27 @@ namespace SideMonitorSwitch
         static int Main(string[] args)
         {
             Native.SetProcessDPIAware();
-            if (args.Length > 0) return Cli.Run(args);
+            bool trayStart = args.Length == 1 && args[0] == "--tray";   // Windows 시작 때: 창 없이 트레이로 (V_1.9)
+            if (args.Length > 0 && !trayStart) return Cli.Run(args);
 
-            Application.EnableVisualStyles();
-            Application.SetCompatibleTextRenderingDefault(false);
-            Application.Run(new MainForm());
+            // 한 번만 실행: 이미 켜져 있으면 그 창을 보여 달라고 알리고 끝낸다 (자동 실행으로 켜진 경우는 조용히 끝냄)
+            bool first;
+            using (var mutex = new Mutex(true, SingleInstance.MutexName, out first))
+            {
+                if (!first)
+                {
+                    if (!trayStart) SingleInstance.Signal(SingleInstance.ShowEventName);
+                    return 0;
+                }
+                using (var show = new EventWaitHandle(false, EventResetMode.AutoReset, SingleInstance.ShowEventName))
+                using (var quit = new EventWaitHandle(false, EventResetMode.AutoReset, SingleInstance.QuitEventName))
+                {
+                    Application.EnableVisualStyles();
+                    Application.SetCompatibleTextRenderingDefault(false);
+                    Application.Run(new MainForm(trayStart, show, quit));
+                }
+                GC.KeepAlive(mutex);
+            }
             return 0;
         }
     }
