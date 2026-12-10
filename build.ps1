@@ -25,7 +25,7 @@ try {
     & $csc /nologo /target:winexe /optimize+ /codepage:65001 `
         /out:깜빡이.new.exe /win32icon:app.ico /resource:app.ico,app.ico `
         /r:System.dll /r:System.Drawing.dll /r:System.Windows.Forms.dll /r:System.Management.dll `
-        SideMonitorSwitch.cs SideMonitorSwitch.Audio.cs SideMonitorSwitch.Ui.cs SideMonitorSwitch.Scene.cs SideMonitorSwitch.Tray.cs
+        SideMonitorSwitch.cs SideMonitorSwitch.Audio.cs SideMonitorSwitch.Ui.cs SideMonitorSwitch.Scene.cs SideMonitorSwitch.Tray.cs SideMonitorSwitch.Mini.cs
 } finally { Pop-Location }
 if ($LASTEXITCODE -ne 0) { if (Test-Path $temp) { Remove-Item $temp -Force }; throw "빌드 실패 (exit $LASTEXITCODE) - 기존 깜빡이.exe 는 바뀌지 않았습니다" }
 

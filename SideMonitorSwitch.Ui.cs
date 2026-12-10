@@ -735,6 +735,7 @@ namespace SideMonitorSwitch
             s.SetSound(loaded ? DefaultOutputShort() : "확인 중…", muted);
             s.SetLevel(volume, volume >= 0);
             s.Locked = lockAll;
+            UpdateMinis();   // 미니 위젯 · 트레이 팝업 (V_2.1)
         }
 
         static string Greeting()
