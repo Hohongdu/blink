@@ -478,7 +478,7 @@ namespace SideMonitorSwitch
 
     enum Screen { Mode, PowerAction, PowerSide, BrightTarget, BrightLevel, SoundKind, VolumeLevel, Output, Advanced, Scene }
 
-    class MainForm : Form
+    partial class MainForm : Form
     {
         static readonly int[] BrightPresets = { 20, 50, 80 };
         static readonly string[] BrightNames = { "낮게", "보통", "밝게" };
@@ -1449,6 +1449,8 @@ namespace SideMonitorSwitch
         // 장면은 여러 장치를 차례로 다루므로 몇 초~십몇 초 걸린다. 진행 상황을 아래 줄에 계속 보여 준다.
         void RunScene(bool start)
         {
+            // Copilot 키 · 트레이 메뉴로 장면이 이미 실행 중이면 겹치지 않게 (V_1.9)
+            if (!SceneControl.TryBegin()) { ShowMessage("다른 장면이 실행 중이에요. 끝난 뒤 다시 눌러 주세요.", Theme.Warn, true); return; }
             busy = true;
             lblBack.Visible = false;
             var chosen = cards[start ? 0 : 1];
@@ -1462,6 +1464,7 @@ namespace SideMonitorSwitch
                 SceneResult r;
                 try { r = start ? SceneControl.Start(progress) : SceneControl.Leave(true, progress); }
                 catch (Exception ex) { r = new SceneResult(); r.Problems.Add("장면을 실행하지 못했어요 (" + ex.Message + ")"); }
+                finally { SceneControl.End(); }
 
                 OnUi(delegate
                 {

@@ -42,6 +42,12 @@ namespace SideMonitorSwitch
             get { return Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "깜빡이_장면.txt"); }
         }
 
+        // 장면은 한 번에 하나만 (화면 · 트레이 · Copilot 키가 같은 프로세스 안에서 겹치지 않게)
+        static int running;
+        public static bool Running { get { return Thread.VolatileRead(ref running) != 0; } }
+        public static bool TryBegin() { return Interlocked.CompareExchange(ref running, 1, 0) == 0; }
+        public static void End() { Interlocked.Exchange(ref running, 0); }
+
         public static SceneState Load()
         {
             try

@@ -25,13 +25,17 @@ try {
     & $csc /nologo /target:winexe /optimize+ /codepage:65001 `
         /out:깜빡이.new.exe /win32icon:app.ico /resource:app.ico,app.ico `
         /r:System.dll /r:System.Drawing.dll /r:System.Windows.Forms.dll /r:System.Management.dll `
-        SideMonitorSwitch.cs SideMonitorSwitch.Audio.cs SideMonitorSwitch.Ui.cs SideMonitorSwitch.Scene.cs
+        SideMonitorSwitch.cs SideMonitorSwitch.Audio.cs SideMonitorSwitch.Ui.cs SideMonitorSwitch.Scene.cs SideMonitorSwitch.Tray.cs
 } finally { Pop-Location }
 if ($LASTEXITCODE -ne 0) { if (Test-Path $temp) { Remove-Item $temp -Force }; throw "빌드 실패 (exit $LASTEXITCODE) - 기존 깜빡이.exe 는 바뀌지 않았습니다" }
 
 # 3) 실행 중인 깜빡이를 닫고 새 파일로 교체(패치), 실행 중이었으면 다시 켠다
 $running = @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $exe })
-foreach ($p in $running) { $p.CloseMainWindow() | Out-Null; if (-not $p.WaitForExit(3000)) { $p.Kill() } }
+# V_1.9 부터 X 단추는 트레이로 숨기기만 하므로, 먼저 'quit' 신호로 끄고 (V_1.8 이하는 몰라서 그냥 넘어감) 안 되면 예전 방법
+foreach ($p in $running) {
+    Start-Process $exe -ArgumentList 'quit' -WindowStyle Hidden -Wait -ErrorAction SilentlyContinue
+    if (-not $p.WaitForExit(3000)) { $p.CloseMainWindow() | Out-Null; if (-not $p.WaitForExit(3000)) { $p.Kill() } }
+}
 Move-Item $temp $exe -Force
 
 $ver = (Get-Item $exe).VersionInfo.FileVersion
