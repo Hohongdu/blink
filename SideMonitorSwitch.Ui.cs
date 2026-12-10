@@ -2,6 +2,7 @@
 //   한 화면에 왼쪽 모니터 · 노트북 · 오른쪽 모니터 · 소리 타일. 타일에서 바로 전원 · 밝기 · 음량 · 출력 장치를 다룬다.
 //   윗줄: 인사 · 요약 + [작업 시작] [퇴근] [최대 절전]
 //   키보드: 1~4 타일 고르기, ←→ 조절 (Shift = 1씩), Space 켜기/끄기 · 음소거, O 출력 장치, M 음소거, F5 새로 읽기, Esc 선택 풀기 · 숨기기
+//   숫자 직접 입력 (V_2.4): 타일의 숫자를 누르고 고친 뒤 Enter 나 다른 곳을 누르면 적용, Esc 취소
 using System;
 using System.Collections.Generic;
 using System.Drawing;
@@ -45,6 +46,9 @@ namespace SideMonitorSwitch
         public static readonly Color Power = Color.FromArgb(122, 162, 247);
         public static readonly Color Light = Color.FromArgb(246, 210, 120);
         public static readonly Color Sound = Color.FromArgb(182, 152, 248);
+        // 좌우 모니터 구분색 (V_2.4): 미니 위젯 단추 · 대시보드 타일 그림
+        public static readonly Color LeftMon = Color.FromArgb(92, 196, 236);
+        public static readonly Color RightMon = Color.FromArgb(240, 132, 190);
 
         public const string UiFont = "Malgun Gothic";
         public const string NumberFont = "Segoe UI Semibold";
@@ -211,17 +215,21 @@ namespace SideMonitorSwitch
         float spin;
         readonly Timer spinTimer = new Timer { Interval = 30 };
 
-        enum Part { None, Body, Toggle, Mute, Output, Slider }
+        enum Part { None, Body, Toggle, Mute, Output, Slider, Value }
         Part hot = Part.None, down = Part.None;
         bool dragging;
 
         public event Action Picked, PowerClicked, MuteClicked;
         public event Action<Point> OutputClicked;     // 메뉴를 띄울 화면 좌표 (출력 칸 왼쪽 아래)
         public event Action<int> ValueChanging;
+        public event Action ValueClicked;             // 숫자를 누름 → 직접 입력 (V_2.4)
+
+        // 그림 색 (기본 = 강조색). 좌우 모니터는 미니 위젯과 같은 구분색 (V_2.4)
+        public Color IconColor;
 
         public DeviceTile(TileKind kind, int number, Color accent)
         {
-            Kind = kind; key = number.ToString(); this.accent = accent;
+            Kind = kind; key = number.ToString(); this.accent = accent; IconColor = accent;
             SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer |
                      ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
             SetStyle(ControlStyles.Selectable, false);
@@ -281,9 +289,13 @@ namespace SideMonitorSwitch
         float TrackX1 { get { return (Kind == TileKind.Sound ? DesignW - 14 - 62 : DesignW - 14 - 46) * U; } }
         float TrackY { get { return (Kind == TileKind.Sound ? 80 : 154) * U; } }
 
+        // 숫자 칸 (누르면 직접 입력). MainForm 이 입력 칸을 이 자리에 겹쳐 놓는다.
+        public RectangleF ValueRect { get { return Kind == TileKind.Sound ? D(DesignW - 14 - 60, 62, 60, 36) : D(DesignW - 14 - 44, 138, 46, 32); } }
+
         Part HitTest(Point p)
         {
             if (!ClientRectangle.Contains(p)) return Part.None;
+            if (levelOn && ValueRect.Contains(p)) return Part.Value;
             if (Kind == TileKind.Monitor && present && ToggleRect.Contains(p)) return Part.Toggle;
             if (Kind == TileKind.Sound && MuteRect.Contains(p)) return Part.Mute;
             if (Kind == TileKind.Sound && OutputRect.Contains(p)) return Part.Output;
@@ -311,7 +323,7 @@ namespace SideMonitorSwitch
             Theme.DrawText(g, key, Theme.NumberFont, 12.5f * u, FontStyle.Regular, selected ? Theme.Bg : Theme.TextDim, badge, StringAlignment.Center);
 
             string icon = Kind == TileKind.Monitor ? Glyph.Monitor : Kind == TileKind.Laptop ? Glyph.Laptop : Glyph.Speaker;
-            Theme.DrawGlyph(g, icon, 17 * u, present ? accent : Theme.TextFaint, D(40, 11, 28, 28));
+            Theme.DrawGlyph(g, icon, 17 * u, present ? IconColor : Theme.TextFaint, D(40, 11, 28, 28));
 
             if (Kind == TileKind.Sound) PaintSoundTop(g, u); else PaintDisplayTop(g, u);
             PaintSlider(g, u);
@@ -398,6 +410,13 @@ namespace SideMonitorSwitch
             }
 
             var valR = sound ? D(DesignW - 14 - 56, 62, 56, 36) : D(DesignW - 14 - 42, 138, 44, 32);
+            // 숫자 위에 마우스가 있으면 누를 수 있다는 표시 (밑줄)
+            if (on && hot == Part.Value && !locked)
+            {
+                var vr = ValueRect;
+                using (var p = new Pen(Theme.TextDim, Math.Max(1f, u)) { DashStyle = DashStyle.Dot })
+                    g.DrawLine(p, vr.X + 8 * u, vr.Bottom - 3 * u, vr.Right - 2 * u, vr.Bottom - 3 * u);
+            }
             if (quiet && on)
                 Theme.DrawText(g, "음소거", Theme.UiFont, 12f * u, FontStyle.Bold, Theme.Off, valR, StringAlignment.Far);
             else
@@ -421,7 +440,7 @@ namespace SideMonitorSwitch
             if (p == hot) return;
             hot = p;
             bool clickable = !locked && (p == Part.Toggle || p == Part.Mute || p == Part.Output || (p == Part.Slider && levelOn));
-            Cursor = clickable ? Cursors.Hand : Cursors.Default;
+            Cursor = !locked && p == Part.Value ? Cursors.IBeam : clickable ? Cursors.Hand : Cursors.Default;
             Invalidate();
         }
 
@@ -453,6 +472,7 @@ namespace SideMonitorSwitch
             {
                 if (part == Part.Toggle) { var a = PowerClicked; if (a != null) a(); }
                 else if (part == Part.Mute) { var a = MuteClicked; if (a != null) a(); }
+                else if (part == Part.Value) { var a = ValueClicked; if (a != null) a(); }
                 else if (part == Part.Output) { var a = OutputClicked; var r = OutputRect; if (a != null) a(PointToScreen(new Point((int)r.X, (int)r.Bottom + 4))); }
             }
             down = Part.None;
@@ -584,6 +604,9 @@ namespace SideMonitorSwitch
         readonly ToolTip tips = new ToolTip();
         readonly ContextMenuStrip outputMenu = new ContextMenuStrip();
         readonly Timer messageTimer = new Timer { Interval = 5000 };
+        // 숫자 직접 입력 (V_2.4): 타일의 숫자를 누르면 이 칸이 그 자리에 겹쳐 나온다
+        readonly TextBox valueEditor = new TextBox();
+        int editIdx = -1;
 
         public MainForm()
         {
@@ -617,10 +640,13 @@ namespace SideMonitorSwitch
             tiles[1] = AddTile(TileKind.Laptop, 2, Theme.Light, 218, 84, 184, 196);
             tiles[2] = AddTile(TileKind.Monitor, 3, Theme.Light, 414, 84, 184, 196);
             tiles[3] = AddTile(TileKind.Sound, 4, Theme.Sound, 22, 292, 576, 112);
+            tiles[0].IconColor = Theme.LeftMon;
+            tiles[2].IconColor = Theme.RightMon;
             for (int i = 0; i < 4; i++)
             {
                 int idx = i;
-                tiles[i].Picked += delegate { Select(idx + 1); };
+                tiles[i].Picked += delegate { CommitEdit(); Select(idx + 1); };
+                tiles[i].ValueClicked += delegate { BeginEdit(idx); };
                 tiles[i].ValueChanging += delegate (int v) { SetLevel(TargetOf[idx], v); };
                 if (SideOf[i] > 0) tiles[i].PowerClicked += delegate { TogglePower(SideOf[idx]); };
             }
@@ -634,6 +660,21 @@ namespace SideMonitorSwitch
             outputMenu.ShowImageMargin = true;
             outputMenu.Font = new Font(Theme.UiFont, 10f);
             messageTimer.Tick += delegate { messageTimer.Stop(); ShowHint(); };
+
+            valueEditor.Visible = false;
+            valueEditor.BorderStyle = BorderStyle.FixedSingle;
+            valueEditor.BackColor = Theme.Inset;
+            valueEditor.ForeColor = Theme.Text;
+            valueEditor.TextAlign = HorizontalAlignment.Right;
+            valueEditor.MaxLength = 3;
+            valueEditor.ShortcutsEnabled = false;
+            valueEditor.KeyPress += delegate (object s, KeyPressEventArgs e) { if (!char.IsDigit(e.KeyChar) && !char.IsControl(e.KeyChar)) e.Handled = true; };
+            valueEditor.LostFocus += delegate { CommitEdit(); };
+            Controls.Add(valueEditor);
+            // 타일 밖(빈 곳 · 글자 · 윗줄 단추)을 누르거나 창을 떠나도 입력한 값을 적용한다
+            MouseDown += delegate { CommitEdit(); };
+            Deactivate += delegate { CommitEdit(); };
+            foreach (Control c in Controls) if (c is Label || c is PillButton) c.MouseDown += delegate { CommitEdit(); };
 
             Render();
             ShowHint();
@@ -769,7 +810,7 @@ namespace SideMonitorSwitch
                     case 2: return Names.Laptop + "  ·  ←→ 밝기 (Shift 1씩)  ·  Esc 선택 풀기";
                     case 4: return "소리  ·  ←→ 음량 (Shift 1씩)  ·  Space 음소거  ·  O 출력 장치  ·  Esc 선택 풀기";
                 }
-                return "1 · 2 · 3 · 4 로 고르기  ·  막대는 끌거나 휠로  ·  Esc 숨기기";
+                return "1 · 2 · 3 · 4 로 고르기  ·  막대는 끌거나 휠로  ·  숫자를 누르면 직접 입력  ·  Esc 숨기기";
             }
         }
 
@@ -798,6 +839,13 @@ namespace SideMonitorSwitch
 
         protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
         {
+            if (editIdx >= 0)
+            {
+                Keys k = keyData & Keys.KeyCode;
+                if (k == Keys.Enter) { CommitEdit(); return true; }
+                if (k == Keys.Escape) { CancelEdit(); return true; }
+                return base.ProcessCmdKey(ref msg, keyData);
+            }
             if ((keyData & (Keys.Control | Keys.Alt)) != 0) return base.ProcessCmdKey(ref msg, keyData);
             bool shift = (keyData & Keys.Shift) != 0;
             switch (keyData & Keys.KeyCode)
@@ -808,7 +856,8 @@ namespace SideMonitorSwitch
                 case Keys.D4: case Keys.NumPad4: Select(4); return true;
                 case Keys.Left: case Keys.Down: Nudge(shift ? -1 : -5); return true;
                 case Keys.Right: case Keys.Up: Nudge(shift ? 1 : 5); return true;
-                case Keys.Space: case Keys.Enter: PressSelected(); return true;
+                // Enter 는 쓰지 않는다: 숫자를 입력하고 Enter 를 한 번 더 누르면 모니터가 꺼지는 사고가 나서 (V_2.4)
+                case Keys.Space: PressSelected(); return true;
                 case Keys.M: ToggleMute(); return true;
                 case Keys.O: ShowOutputMenu(tiles[3].OutputMenuPoint); return true;
                 case Keys.F5: RefreshAll(); return true;
@@ -854,6 +903,51 @@ namespace SideMonitorSwitch
             int side = SideOf[selected - 1];
             if (side > 0) TogglePower(side);
             else if (selected == 4) ToggleMute();
+        }
+
+        // ================= 숫자 직접 입력 (V_2.4) =================
+
+        void BeginEdit(int idx)
+        {
+            var t = tiles[idx];
+            if (!t.LevelEnabled) return;
+            if (selected != idx + 1) Select(idx + 1);
+            editIdx = idx;
+            var r = t.ValueRect;
+            valueEditor.Font = new Font(Theme.NumberFont, t.Kind == TileKind.Sound ? 15f : 13f);
+            valueEditor.Text = t.Value < 0 ? "" : t.Value.ToString();
+            int w = (int)r.Width;
+            valueEditor.Bounds = new Rectangle(t.Left + (int)r.X, t.Top + (int)(r.Y + (r.Height - valueEditor.Height) / 2), w, valueEditor.Height);
+            valueEditor.Visible = true;
+            valueEditor.BringToFront();
+            valueEditor.Focus();
+            valueEditor.SelectAll();
+            ShowMessage("0~100 을 입력하고 Enter (다른 곳을 눌러도 적용)  ·  Esc 취소", Theme.TextDim, false);
+        }
+
+        // Enter · 다른 곳 누르기 · 창 떠나기 → 적용
+        void CommitEdit()
+        {
+            if (editIdx < 0) return;
+            int idx = editIdx;
+            editIdx = -1;               // 숨길 때 다시 불리는 LostFocus 가 두 번 적용하지 않게 먼저 지운다
+            string text = valueEditor.Text.Trim();
+            valueEditor.Visible = false;
+            messageTimer.Stop();
+            int v;
+            if (text.Length == 0 || !int.TryParse(text, out v)) { ShowHint(); return; }
+            if (v > 100) v = 100;
+            if (v == tiles[idx].Value) { ShowHint(); return; }
+            SetLevel(TargetOf[idx], v);
+        }
+
+        void CancelEdit()
+        {
+            if (editIdx < 0) return;
+            editIdx = -1;
+            valueEditor.Visible = false;
+            messageTimer.Stop();
+            ShowHint();
         }
 
         // ================= 밝기·음량 =================

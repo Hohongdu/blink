@@ -3,6 +3,7 @@
 //                 눌러도 포커스를 빼앗지 않는다 (쓰던 창의 글자 입력이 끊기지 않게).
 //   트레이 팝업: 알림 영역 아이콘을 왼쪽 클릭하면 작업 표시줄 옆에 뜨고, 다른 곳을 누르면 닫힌다.
 //   두 창 모두 그림 단추 3개만: 왼쪽 모니터 · 오른쪽 모니터 켜기/끄기, 소리 켜기/음소거. 그림을 누르면 바뀐다 (V_2.3)
+//   좌우 모니터는 글자 없이 색으로 구분 (V_2.4): 왼쪽 = 하늘색, 오른쪽 = 분홍
 //   밝기 · 음량 · 출력 장치 · 장면은 큰 창에서. 상태 · 장치 조작은 모두 MainForm 이 맡는다.
 using System;
 using System.Drawing;
@@ -250,27 +251,22 @@ namespace SideMonitorSwitch
             var r = rows[i];
             var br = ButtonRect(i);
             bool sound = i == 2;
-            Color accent = sound ? Theme.Sound : Theme.Light;
+            // 좌우는 글자 대신 색으로 구분한다 (V_2.4): 왼쪽 = 하늘색, 오른쪽 = 분홍, 소리 = 보라. 대시보드 타일 그림도 같은 색.
+            Color accent = sound ? Theme.Sound : i == 0 ? Theme.LeftMon : Theme.RightMon;
             bool isHot = hot == i && !locked && r.Present;
 
             Color fill = Theme.Inset, stroke = Theme.Border, glyphC = Theme.TextFaint;
             if (!r.Present) { }
-            else if (!r.Known) { stroke = Theme.Warn; glyphC = Theme.Warn; }
-            else if (r.On) { fill = Theme.Mix(Theme.Surface, accent, 0.2f); stroke = accent; glyphC = accent; }
+            else if (!r.Known) { stroke = Theme.Warn; glyphC = Theme.Mix(Theme.Surface, accent, 0.55f); }
+            else if (r.On) { fill = Theme.Mix(Theme.Surface, accent, 0.22f); stroke = accent; glyphC = accent; }
             else if (sound) { fill = Theme.Mix(Theme.Surface, Theme.Off, 0.18f); stroke = Theme.Off; glyphC = Theme.Off; }   // 음소거
+            else { stroke = Theme.Mix(Theme.Surface, accent, 0.35f); glyphC = Theme.Mix(Theme.Surface, accent, 0.45f); }   // 꺼짐: 흐린 제 색
             if (isHot) fill = Theme.Mix(fill, Color.White, 0.08f);
             if (locked && !r.Busy) { fill = Theme.Mix(fill, Theme.Surface, 0.5f); glyphC = Theme.Mix(glyphC, Theme.Surface, 0.4f); }
 
             Theme.FillRound(g, br, 9 * u, fill);
             Theme.StrokeRound(g, br, 9 * u, isHot ? Theme.Text : stroke, Math.Max(1f, u));
-            if (sound) Theme.DrawGlyph(g, r.Glyph, 17 * u, glyphC, br);
-            else
-            {
-                // 모니터 그림은 왼쪽 위로 조금 옮기고, 오른쪽 아래에 두 모니터를 구분하는 작은 글자 (왼 / 오)
-                Theme.DrawGlyph(g, r.Glyph, 16 * u, glyphC, new RectangleF(br.X - 4 * u, br.Y - 3 * u, br.Width, br.Height));
-                Theme.DrawText(g, i == 0 ? "왼" : "오", Theme.UiFont, 8f * u, FontStyle.Bold, glyphC,
-                               new RectangleF(br.X, br.Bottom - 14 * u, br.Width - 3 * u, 12 * u), StringAlignment.Far);
-            }
+            Theme.DrawGlyph(g, r.Glyph, 17 * u, glyphC, br);
 
             if (r.Busy)
             {
