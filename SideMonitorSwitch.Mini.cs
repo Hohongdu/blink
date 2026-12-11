@@ -3,7 +3,8 @@
 //                 눌러도 포커스를 빼앗지 않는다 (쓰던 창의 글자 입력이 끊기지 않게).
 //   트레이 팝업: 알림 영역 아이콘을 왼쪽 클릭하면 작업 표시줄 옆에 뜨고, 다른 곳을 누르면 닫힌다.
 //   두 창 모두 그림 단추 3개만: 왼쪽 모니터 · 오른쪽 모니터 켜기/끄기, 소리 켜기/음소거. 그림을 누르면 바뀐다 (V_2.3)
-//   좌우 모니터는 글자 없이 색으로 구분 (V_2.4): 왼쪽 = 하늘색, 오른쪽 = 분홍
+//   배치 = 책상 순서 (V_2.5): [왼쪽 모니터] [소리] [오른쪽 모니터] — 자리로 좌우를 알 수 있어 색 구분은 없앰.
+//   색은 상태만 나타낸다: 켜짐 = 초록, 꺼짐 = 회색, 음소거 = 빨강, 응답 없음 = 주황 (대시보드 스위치와 같은 뜻)
 //   밝기 · 음량 · 출력 장치 · 장면은 큰 창에서. 상태 · 장치 조작은 모두 MainForm 이 맡는다.
 using System;
 using System.Drawing;
@@ -21,6 +22,7 @@ namespace SideMonitorSwitch
         public bool Present = true;   // 모니터를 찾았는지 (못 찾으면 스위치 없음)
         public bool On, Known;        // 스위치 위치 / 상태를 알고 있는지
         public bool Busy;             // 이 줄의 장치를 바꾸는 중
+        public bool Sound;            // 소리 단추 (꺼짐 = 음소거)
     }
 
     // 미니 위젯 위치 · 켜짐 기억 (HKCU\Software\Kkambbagi)
@@ -69,7 +71,7 @@ namespace SideMonitorSwitch
         string tipText;
 
         public event Action ExpandClicked, CloseClicked, Hovered;
-        public event Action<int> RowClicked;   // 0 왼쪽 모니터, 1 오른쪽 모니터, 2 소리
+        public event Action<int> RowClicked;   // 단추 자리: 0 왼쪽 모니터, 1 소리, 2 오른쪽 모니터
 
         // 설계 단위 (화면 배율을 곱해 그린다)
         const float Pad = 6, GripW = 16, Btn = 40, Gap = 4;
@@ -250,17 +252,16 @@ namespace SideMonitorSwitch
         {
             var r = rows[i];
             var br = ButtonRect(i);
-            bool sound = i == 2;
-            // 좌우는 글자 대신 색으로 구분한다 (V_2.4): 왼쪽 = 하늘색, 오른쪽 = 분홍, 소리 = 보라. 대시보드 타일 그림도 같은 색.
-            Color accent = sound ? Theme.Sound : i == 0 ? Theme.LeftMon : Theme.RightMon;
+            // 색은 상태만 (V_2.5): 켜짐 = 초록, 꺼짐 = 회색, 음소거 = 빨강, 응답 없음 = 주황. 좌우는 자리로 구분.
+            Color accent = Theme.On;
             bool isHot = hot == i && !locked && r.Present;
 
             Color fill = Theme.Inset, stroke = Theme.Border, glyphC = Theme.TextFaint;
             if (!r.Present) { }
-            else if (!r.Known) { stroke = Theme.Warn; glyphC = Theme.Mix(Theme.Surface, accent, 0.55f); }
+            else if (!r.Known) { stroke = Theme.Warn; glyphC = Theme.Warn; }
             else if (r.On) { fill = Theme.Mix(Theme.Surface, accent, 0.22f); stroke = accent; glyphC = accent; }
-            else if (sound) { fill = Theme.Mix(Theme.Surface, Theme.Off, 0.18f); stroke = Theme.Off; glyphC = Theme.Off; }   // 음소거
-            else { stroke = Theme.Mix(Theme.Surface, accent, 0.35f); glyphC = Theme.Mix(Theme.Surface, accent, 0.45f); }   // 꺼짐: 흐린 제 색
+            else if (r.Sound) { fill = Theme.Mix(Theme.Surface, Theme.Off, 0.18f); stroke = Theme.Off; glyphC = Theme.Off; }   // 음소거
+            else glyphC = Theme.TextDim;   // 꺼짐(대기): 회색
             if (isHot) fill = Theme.Mix(fill, Color.White, 0.08f);
             if (locked && !r.Busy) { fill = Theme.Mix(fill, Theme.Surface, 0.5f); glyphC = Theme.Mix(glyphC, Theme.Surface, 0.4f); }
 
@@ -283,7 +284,7 @@ namespace SideMonitorSwitch
         {
             if (i < 0 || i >= rows.Length) { tip.Hide(this); tipText = null; return; }
             var r = rows[i];
-            string text = r.Name + " · " + r.Status + (r.Present && !locked ? (i == 2 ? "  (누르면 " + (r.On ? "음소거" : "소리 켜기") + ")" : "  (누르면 " + (r.On ? "끄기" : "켜기") + ")") : "");
+            string text = r.Name + " · " + r.Status + (r.Present && !locked ? (r.Sound ? "  (누르면 " + (r.On ? "음소거" : "소리 켜기") + ")" : "  (누르면 " + (r.On ? "끄기" : "켜기") + ")") : "");
             if (text == tipText) return;
             tipText = text;
             var br = ButtonRect(i);
@@ -423,11 +424,12 @@ namespace SideMonitorSwitch
             UpdateFloating();
         }
 
-        // 0 왼쪽 모니터, 1 오른쪽 모니터, 2 소리
+        // 단추 자리 = 책상 순서: 0 왼쪽 모니터, 1 소리, 2 오른쪽 모니터 (V_2.5)
         void MiniToggle(int row)
         {
-            if (row < 2) TogglePower(row + 1);
-            else ToggleMute();
+            if (row == 0) TogglePower(1);
+            else if (row == 1) ToggleMute();
+            else TogglePower(2);
         }
 
         // Render() 끝에서 불린다: 대시보드와 같은 상태를 미니 창에도
@@ -467,13 +469,13 @@ namespace SideMonitorSwitch
                 if (!loaded) { r.Status = "확인 중…"; r.StatusColor = Theme.TextFaint; }
                 else if (!present) { r.Status = "연결 안 됨"; r.StatusColor = Theme.TextFaint; }
                 else { r.Status = MonitorControl.PowerText(p); r.StatusColor = Theme.StateColor(p); }
-                list[side - 1] = r;
+                list[side == 1 ? 0 : 2] = r;
             }
             // 소리: 스위치 켜짐 = 소리 남, 꺼짐 = 음소거
             bool known = volume >= 0;
-            list[2] = new MiniRow
+            list[1] = new MiniRow
             {
-                Glyph = muted ? Glyph.Mute : Glyph.Volume, Name = "소리",
+                Glyph = muted ? Glyph.Mute : Glyph.Volume, Name = "소리", Sound = true,
                 Present = true, On = !muted, Known = known || !loaded,
                 Status = !loaded ? "확인 중…" : !known ? "응답 없음" : muted ? "음소거" : "켜짐 · " + DefaultOutputShort(),
                 StatusColor = !loaded ? Theme.TextFaint : !known ? Theme.Warn : muted ? Theme.Off : Theme.On

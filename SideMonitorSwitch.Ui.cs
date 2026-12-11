@@ -46,9 +46,7 @@ namespace SideMonitorSwitch
         public static readonly Color Power = Color.FromArgb(122, 162, 247);
         public static readonly Color Light = Color.FromArgb(246, 210, 120);
         public static readonly Color Sound = Color.FromArgb(182, 152, 248);
-        // 좌우 모니터 구분색 (V_2.4): 미니 위젯 단추 · 대시보드 타일 그림
-        public static readonly Color LeftMon = Color.FromArgb(92, 196, 236);
-        public static readonly Color RightMon = Color.FromArgb(240, 132, 190);
+
 
         public const string UiFont = "Malgun Gothic";
         public const string NumberFont = "Segoe UI Semibold";
@@ -224,12 +222,10 @@ namespace SideMonitorSwitch
         public event Action<int> ValueChanging;
         public event Action ValueClicked;             // 숫자를 누름 → 직접 입력 (V_2.4)
 
-        // 그림 색 (기본 = 강조색). 좌우 모니터는 미니 위젯과 같은 구분색 (V_2.4)
-        public Color IconColor;
 
         public DeviceTile(TileKind kind, int number, Color accent)
         {
-            Kind = kind; key = number.ToString(); this.accent = accent; IconColor = accent;
+            Kind = kind; key = number.ToString(); this.accent = accent;
             SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer |
                      ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
             SetStyle(ControlStyles.Selectable, false);
@@ -323,7 +319,7 @@ namespace SideMonitorSwitch
             Theme.DrawText(g, key, Theme.NumberFont, 12.5f * u, FontStyle.Regular, selected ? Theme.Bg : Theme.TextDim, badge, StringAlignment.Center);
 
             string icon = Kind == TileKind.Monitor ? Glyph.Monitor : Kind == TileKind.Laptop ? Glyph.Laptop : Glyph.Speaker;
-            Theme.DrawGlyph(g, icon, 17 * u, present ? IconColor : Theme.TextFaint, D(40, 11, 28, 28));
+            Theme.DrawGlyph(g, icon, 17 * u, present ? accent : Theme.TextFaint, D(40, 11, 28, 28));
 
             if (Kind == TileKind.Sound) PaintSoundTop(g, u); else PaintDisplayTop(g, u);
             PaintSlider(g, u);
@@ -640,8 +636,7 @@ namespace SideMonitorSwitch
             tiles[1] = AddTile(TileKind.Laptop, 2, Theme.Light, 218, 84, 184, 196);
             tiles[2] = AddTile(TileKind.Monitor, 3, Theme.Light, 414, 84, 184, 196);
             tiles[3] = AddTile(TileKind.Sound, 4, Theme.Sound, 22, 292, 576, 112);
-            tiles[0].IconColor = Theme.LeftMon;
-            tiles[2].IconColor = Theme.RightMon;
+
             for (int i = 0; i < 4; i++)
             {
                 int idx = i;
