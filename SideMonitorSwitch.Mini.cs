@@ -5,6 +5,7 @@
 //   두 창 모두 그림 단추 3개만: 왼쪽 모니터 · 오른쪽 모니터 켜기/끄기, 소리 켜기/음소거. 그림을 누르면 바뀐다 (V_2.3)
 //   배치 = 책상 순서 (V_2.5): [왼쪽 모니터] [소리] [오른쪽 모니터] — 자리로 좌우를 알 수 있어 색 구분은 없앰.
 //   색은 상태만 나타낸다: 켜짐 = 초록, 꺼짐 = 회색, 음소거 = 빨강, 응답 없음 = 주황 (대시보드 스위치와 같은 뜻)
+//   안 쓸 때 흐리게 (V_2.8): 떠 있는 위젯은 마우스가 없으면 반투명, 마우스를 올리거나 상태가 바뀌면(단축키 등) 잠깐 또렷하게.
 //   밝기 · 음량 · 출력 장치 · 장면은 큰 창에서. 상태 · 장치 조작은 모두 MainForm 이 맡는다.
 using System;
 using System.Drawing;
@@ -70,6 +71,19 @@ namespace SideMonitorSwitch
         int hot = -1, down = -1;          // 단추 번호, -2 = 손잡이
         string tipText;
 
+        // 안 쓸 때 흐리게 (V_2.8). 1.0 이 아니라 0.996: 투명 창 속성(WS_EX_LAYERED)을 켰다 껐다 하며 깜빡이지 않게
+        const double FullOpacity = 0.996, IdleOpacity = 0.5;
+        readonly Timer motion = new Timer { Interval = 120 };   // 마우스 위치를 보고 투명도를 조금씩 바꾼다
+        DateTime showUntil = DateTime.MinValue;                  // 이때까지는 또렷하게 (상태가 바뀐 직후)
+        bool moving, anyBusy;
+        string lastSig;
+
+        public static bool FadeOn
+        {
+            get { return MiniSettings.Get("MiniFade", 1) == 1; }
+            set { MiniSettings.Set("MiniFade", value ? 1 : 0); }
+        }
+
         public event Action ExpandClicked, CloseClicked, Hovered;
         public event Action<int> RowClicked;   // 단추 자리: 0 왼쪽 모니터, 1 소리, 2 오른쪽 모니터
 
@@ -97,12 +111,29 @@ namespace SideMonitorSwitch
             menu.Renderer = new DarkMenuRenderer();
             menu.Font = new Font(Theme.UiFont, 10f);
             menu.Items.Add("큰 창 열기", null, delegate { var a = ExpandClicked; if (a != null) a(); });
-            if (floating) menu.Items.Add("위젯 끄기", null, delegate { var a = CloseClicked; if (a != null) a(); });
+            if (floating)
+            {
+                menu.Items.Add(new ToolStripSeparator());
+                var miFade = new ToolStripMenuItem("안 쓸 때 흐리게");
+                miFade.Click += delegate { FadeOn = !FadeOn; Tick(); };
+                menu.Items.Add(miFade);
+                menu.Items.Add(new ToolStripSeparator());
+                menu.Items.Add("위젯 끄기", null, delegate { var a = CloseClicked; if (a != null) a(); });
+                menu.Opening += delegate { miFade.Checked = FadeOn; };
+
+                Opacity = FullOpacity;
+                motion.Tick += delegate { Tick(); };
+                VisibleChanged += delegate
+                {
+                    if (Visible) { Opacity = FullOpacity; Flash(1500); motion.Start(); }
+                    else motion.Stop();
+                };
+            }
         }
 
         protected override void Dispose(bool disposing)
         {
-            if (disposing) { spinTimer.Dispose(); tip.Dispose(); menu.Dispose(); }
+            if (disposing) { spinTimer.Dispose(); motion.Dispose(); tip.Dispose(); menu.Dispose(); }
             base.Dispose(disposing);
         }
 
@@ -140,9 +171,10 @@ namespace SideMonitorSwitch
             if (Floating && m.Msg == 0x21) { m.Result = (IntPtr)3; return; }
             // 손잡이를 두 번 누르면 큰 창 (끌기용으로 제목 표시줄처럼 다루므로 비클라이언트 두 번 클릭으로 온다)
             if (m.Msg == 0xA3) { var a = ExpandClicked; if (a != null) a(); return; }
+            if (m.Msg == 0x231) moving = true;   // WM_ENTERSIZEMOVE: 옮기는 동안은 또렷하게
             base.WndProc(ref m);
             // 끌어 옮기기가 끝나면 가장자리에 붙이고 위치를 기억한다
-            if (Floating && m.Msg == 0x232) SnapToEdge();
+            if (Floating && m.Msg == 0x232) { moving = false; SnapToEdge(); }
         }
 
         // 팝업: 다른 곳을 누르면 닫힌다 (오른쪽 클릭 메뉴가 열려 있을 때는 제외)
@@ -161,11 +193,45 @@ namespace SideMonitorSwitch
         {
             rows = newRows;
             locked = isLocked;
-            bool anyBusy = false;
-            foreach (var r in rows) if (r.Busy) anyBusy = true;
+            anyBusy = false;
+            var sig = new System.Text.StringBuilder();
+            foreach (var r in rows)
+            {
+                if (r.Busy) anyBusy = true;
+                sig.Append(r.Present ? 'p' : '-').Append(r.On ? '1' : '0').Append(r.Known ? 'k' : '?').Append(r.Busy ? 'b' : '.');
+            }
             if (anyBusy) spinTimer.Start(); else spinTimer.Stop();
+            // 켜짐/꺼짐이 바뀌면(단축키 · 트레이 · 큰 창) 잠깐 또렷하게 보여 준다
+            string s = sig.ToString();
+            if (Floating && lastSig != null && s != lastSig) Flash(1500);
+            lastSig = s;
             if (hot >= 0 && hot < rows.Length) ShowTip(hot);   // 상태가 바뀌면 떠 있는 설명도 바꾼다
             Invalidate();
+        }
+
+        // ---------------- 흐리게 (V_2.8) ----------------
+
+        // ms 동안 또렷하게
+        public void Flash(int ms)
+        {
+            if (!Floating) return;
+            var until = DateTime.Now.AddMilliseconds(ms);
+            if (until > showUntil) showUntil = until;
+            Tick();
+        }
+
+        // 마우스가 위에 있거나 · 옮기는 중 · 메뉴가 열림 · 바꾸는 중 · 방금 바뀜 → 또렷하게, 아니면 반투명
+        bool Holding { get { return Bounds.Contains(Cursor.Position) || moving || menu.Visible || anyBusy || DateTime.Now < showUntil; } }
+
+        void Tick()
+        {
+            if (!Floating || !Visible) return;
+            double want = !FadeOn || Holding ? FullOpacity : IdleOpacity;
+            double op = Opacity, diff = want - op;
+            bool animating = Math.Abs(diff) > 0.01;
+            // 나타날 때는 빠르게, 흐려질 때는 천천히
+            if (animating) Opacity = op + (diff > 0 ? Math.Min(0.25, diff) : Math.Max(-0.06, diff));
+            motion.Interval = animating ? 30 : 120;
         }
 
         // ---------------- 위치 ----------------
@@ -306,6 +372,7 @@ namespace SideMonitorSwitch
         protected override void OnMouseEnter(EventArgs e)
         {
             base.OnMouseEnter(e);
+            Tick();
             var a = Hovered; if (a != null) a();
         }
 
