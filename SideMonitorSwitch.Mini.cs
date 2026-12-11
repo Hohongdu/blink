@@ -7,6 +7,8 @@
 //   색은 상태만 나타낸다: 켜짐 = 초록, 꺼짐 = 회색, 음소거 = 빨강, 응답 없음 = 주황 (대시보드 스위치와 같은 뜻)
 //   안 쓸 때 흐리게 (V_2.8): 떠 있는 위젯은 마우스가 없으면 반투명, 마우스를 올리거나 상태가 바뀌면(단축키 등) 잠깐 또렷하게.
 //   휠로 밝기 · 음량 (V_2.9): 모니터 단추 위에서 휠 = 그 모니터 밝기 ±5, 소리 단추 위에서 휠 = 음량 ±2. 단추에 숫자가 잠깐 뜬다.
+//   가장자리 자동 숨김 (V_2.10): 화면 바깥 가장자리에 붙여 두면 얇은 줄만 남기고 밖으로 숨고, 마우스를 대면 나온다.
+//                 옆 화면과 이어진 가장자리 · 자동 숨김 작업 표시줄이 있는 가장자리에서는 숨지 않는다.
 //   출력 장치 · 장면은 큰 창에서. 상태 · 장치 조작은 모두 MainForm 이 맡는다.
 using System;
 using System.Drawing;
@@ -62,6 +64,11 @@ namespace SideMonitorSwitch
         [DllImport("user32.dll")] static extern bool ReleaseCapture();
         [DllImport("user32.dll")] static extern IntPtr SendMessage(IntPtr h, int msg, IntPtr w, IntPtr l);
 
+        // 자동 숨김 작업 표시줄이 그 가장자리에 있는지 (ABM_GETAUTOHIDEBAREX) (V_2.10)
+        [StructLayout(LayoutKind.Sequential)] struct RECT { public int left, top, right, bottom; }
+        [StructLayout(LayoutKind.Sequential)] struct APPBARDATA { public int cbSize; public IntPtr hWnd; public uint uCallbackMessage; public uint uEdge; public RECT rc; public IntPtr lParam; }
+        [DllImport("shell32.dll")] static extern IntPtr SHAppBarMessage(uint msg, ref APPBARDATA data);
+
         public readonly bool Floating;   // true = 떠 있는 위젯, false = 트레이 팝업
         readonly float u;                // 화면 배율
         MiniRow[] rows = new MiniRow[0];
@@ -80,6 +87,19 @@ namespace SideMonitorSwitch
         DateTime showUntil = DateTime.MinValue;                  // 이때까지는 또렷하게 (상태가 바뀐 직후)
         bool moving, anyBusy;
         string lastSig;
+
+        // 가장자리 자동 숨김 (V_2.10)
+        const float StripD = 5;                  // 숨었을 때 남는 줄 두께 (설계 단위)
+        Point dockPos;                           // 나와 있을 때 자리 (붙인 자리)
+        int hideEdge = -1;                       // 숨을 가장자리: 0 왼 · 1 위 · 2 오른 · 3 아래, -1 = 숨지 않음
+        bool hiddenNow;
+        DateTime lastInside = DateTime.Now;
+
+        public static bool AutoHideOn
+        {
+            get { return MiniSettings.Get("MiniAutoHide", 1) == 1; }
+            set { MiniSettings.Set("MiniAutoHide", value ? 1 : 0); }
+        }
 
         public static bool FadeOn
         {
@@ -126,9 +146,12 @@ namespace SideMonitorSwitch
                 var miFade = new ToolStripMenuItem("안 쓸 때 흐리게");
                 miFade.Click += delegate { FadeOn = !FadeOn; Tick(); };
                 menu.Items.Add(miFade);
+                var miHide = new ToolStripMenuItem("가장자리에 붙이면 숨기기");
+                miHide.Click += delegate { AutoHideOn = !AutoHideOn; Tick(); };
+                menu.Items.Add(miHide);
                 menu.Items.Add(new ToolStripSeparator());
                 menu.Items.Add("위젯 끄기", null, delegate { var a = CloseClicked; if (a != null) a(); });
-                menu.Opening += delegate { miFade.Checked = FadeOn; };
+                menu.Opening += delegate { miFade.Checked = FadeOn; miHide.Checked = AutoHideOn; };
 
                 Opacity = FullOpacity;
                 motion.Tick += delegate { Tick(); };
@@ -229,18 +252,107 @@ namespace SideMonitorSwitch
             Tick();
         }
 
-        // 마우스가 위에 있거나 · 옮기는 중 · 메뉴가 열림 · 바꾸는 중 · 방금 바뀜 → 또렷하게, 아니면 반투명
-        bool Holding { get { return Bounds.Contains(Cursor.Position) || moving || menu.Visible || anyBusy || DateTime.Now < showUntil; } }
-
+        // 마우스가 위에 있거나 · 옮기는 중 · 메뉴가 열림 · 바꾸는 중 · 방금 바뀜 → 또렷하게(+ 나와 있기), 아니면 반투명(+ 숨기)
         void Tick()
         {
             if (!Floating || !Visible) return;
-            double want = !FadeOn || Holding ? FullOpacity : IdleOpacity;
+            var now = DateTime.Now;
+            bool inside = Bounds.Contains(Cursor.Position);
+            if (inside) lastInside = now;
+            bool hold = inside || moving || menu.Visible || anyBusy || now < showUntil;
+            bool animating = false;
+
+            // 자리: 바깥 가장자리에 붙어 있고 0.8초 동안 손대지 않으면 밖으로 미끄러져 숨는다 (V_2.10)
+            if (!moving)
+            {
+                bool wantHide = AutoHideOn && hideEdge >= 0 && !hold && (now - lastInside).TotalMilliseconds > 800;
+                Point target = wantHide ? HiddenPos() : dockPos;
+                if (Location != target)
+                {
+                    int dx = target.X - Left, dy = target.Y - Top;
+                    // 남은 거리의 40% 씩 (최소 1px): 처음엔 빠르고 끝은 부드럽게
+                    int sx = dx == 0 ? 0 : Math.Sign(dx) * Math.Max(1, (int)Math.Round(Math.Abs(dx) * 0.4));
+                    int sy = dy == 0 ? 0 : Math.Sign(dy) * Math.Max(1, (int)Math.Round(Math.Abs(dy) * 0.4));
+                    Location = new Point(Left + sx, Top + sy);
+                    animating = true;
+                }
+                bool nowHidden = wantHide && Location == target;
+                if (nowHidden != hiddenNow) { hiddenNow = nowHidden; if (hiddenNow) ShowTip(-1); Invalidate(); }
+            }
+
+            // 투명도 (V_2.8). 숨어 있을 때는 남은 줄이 잘 보이게 또렷하게
+            double want = hiddenNow || !FadeOn || hold ? FullOpacity : IdleOpacity;
             double op = Opacity, diff = want - op;
-            bool animating = Math.Abs(diff) > 0.01;
-            // 나타날 때는 빠르게, 흐려질 때는 천천히
-            if (animating) Opacity = op + (diff > 0 ? Math.Min(0.25, diff) : Math.Max(-0.06, diff));
-            motion.Interval = animating ? 30 : 120;
+            if (Math.Abs(diff) > 0.01)
+            {
+                // 나타날 때는 빠르게, 흐려질 때는 천천히
+                Opacity = op + (diff > 0 ? Math.Min(0.25, diff) : Math.Max(-0.06, diff));
+                animating = true;
+            }
+            motion.Interval = animating ? 15 : 120;
+        }
+
+        // ---------------- 가장자리 자동 숨김 (V_2.10) ----------------
+
+        // 숨었을 때 자리: 가장자리 밖으로 밀고 StripD 만큼만 안쪽에 남긴다
+        Point HiddenPos()
+        {
+            var sb = System.Windows.Forms.Screen.FromPoint(new Point(dockPos.X + Width / 2, dockPos.Y + Height / 2)).Bounds;
+            int s = Px(StripD);
+            switch (hideEdge)
+            {
+                case 0: return new Point(sb.Left - Width + s, dockPos.Y);
+                case 2: return new Point(sb.Right - s, dockPos.Y);
+                case 1: return new Point(dockPos.X, sb.Top - Height + s);
+                default: return new Point(dockPos.X, sb.Bottom - s);
+            }
+        }
+
+        // 붙은 자리에서 숨을 가장자리를 고른다 (왼 · 오른 · 위 · 아래 순).
+        // 화면 테두리에서 가까워야 하고(붙이기 간격 8 + 여유), 숨은 위젯이 옆 화면에 걸치지 않고, 자동 숨김 작업 표시줄이 없는 가장자리만.
+        int FindHideEdge(Point pos)
+        {
+            var r = new Rectangle(pos, Size);
+            var scr = System.Windows.Forms.Screen.FromRectangle(r);
+            var sb = scr.Bounds;
+            int tol = Px(14);
+            int[] order = { 0, 2, 1, 3 };
+            foreach (int edge in order)
+            {
+                int dist = edge == 0 ? r.Left - sb.Left : edge == 2 ? sb.Right - r.Right : edge == 1 ? r.Top - sb.Top : sb.Bottom - r.Bottom;
+                if (dist < 0 || dist > tol) continue;
+                if (HasAutoHideBar(edge, sb)) continue;
+                // 숨었을 때 차지할 칸 (가장자리 바깥)이 다른 화면과 겹치면 안 된다
+                Rectangle outside = edge == 0 ? new Rectangle(sb.Left - Width, r.Top, Width, Height)
+                                  : edge == 2 ? new Rectangle(sb.Right, r.Top, Width, Height)
+                                  : edge == 1 ? new Rectangle(r.Left, sb.Top - Height, Width, Height)
+                                  : new Rectangle(r.Left, sb.Bottom, Width, Height);
+                bool clash = false;
+                foreach (var s in System.Windows.Forms.Screen.AllScreens)
+                    if (s.Bounds.IntersectsWith(outside)) clash = true;
+                if (!clash) return edge;
+            }
+            return -1;
+        }
+
+        static bool HasAutoHideBar(int edge, Rectangle monitor)
+        {
+            try
+            {
+                var d = new APPBARDATA();
+                d.cbSize = Marshal.SizeOf(typeof(APPBARDATA));
+                d.uEdge = (uint)edge;   // ABE_LEFT 0 · TOP 1 · RIGHT 2 · BOTTOM 3 (우리 번호와 같음)
+                d.rc = new RECT { left = monitor.Left, top = monitor.Top, right = monitor.Right, bottom = monitor.Bottom };
+                return SHAppBarMessage(0x0B, ref d) != IntPtr.Zero;   // ABM_GETAUTOHIDEBAREX
+            }
+            catch { return false; }
+        }
+
+        void SetDock(Point p)
+        {
+            dockPos = p;
+            hideEdge = FindHideEdge(p);
+            lastInside = DateTime.Now;
         }
 
         // ---------------- 위치 ----------------
@@ -259,6 +371,7 @@ namespace SideMonitorSwitch
                 y = wa.Bottom - Height - Px(16);
             }
             Location = new Point(x, y);
+            SetDock(Location);
         }
 
         void SnapToEdge()
@@ -271,6 +384,7 @@ namespace SideMonitorSwitch
             if (y - wa.Top < snap) y = wa.Top + gap;
             if (wa.Bottom - (y + Height) < snap) y = wa.Bottom - Height - gap;
             Location = new Point(x, y);
+            SetDock(Location);
             MiniSettings.Set("MiniX", x);
             MiniSettings.Set("MiniY", y);
         }
@@ -321,6 +435,21 @@ namespace SideMonitorSwitch
             for (int i = 0; i < rows.Length; i++) PaintButton(g, i);
 
             Theme.StrokeRound(g, new RectangleF(0.5f, 0.5f, Width - 1, Height - 1), 8 * u, Theme.Border, Math.Max(1f, u));
+
+            // 숨어 있을 때: 화면에 남은 줄 위에 손잡이 막대 (여기에 마우스를 대면 나온다) (V_2.10)
+            if (hiddenNow)
+            {
+                float s = Px(StripD), t = Math.Max(2f, 2.5f * u);
+                RectangleF bar;
+                switch (hideEdge)
+                {
+                    case 0: bar = new RectangleF(Width - s / 2 - t / 2, Height * 0.2f, t, Height * 0.6f); break;
+                    case 2: bar = new RectangleF(s / 2 - t / 2, Height * 0.2f, t, Height * 0.6f); break;
+                    case 1: bar = new RectangleF(Width * 0.3f, Height - s / 2 - t / 2, Width * 0.4f, t); break;
+                    default: bar = new RectangleF(Width * 0.3f, s / 2 - t / 2, Width * 0.4f, t); break;
+                }
+                Theme.FillRound(g, bar, t / 2, Theme.TextDim);
+            }
         }
 
         void PaintButton(Graphics g, int i)
