@@ -284,7 +284,8 @@ namespace SideMonitorSwitch
         {
             if (i < 0 || i >= rows.Length) { tip.Hide(this); tipText = null; return; }
             var r = rows[i];
-            string text = r.Name + " · " + r.Status + (r.Present && !locked ? (r.Sound ? "  (누르면 " + (r.On ? "음소거" : "소리 켜기") + ")" : "  (누르면 " + (r.On ? "끄기" : "켜기") + ")") : "");
+            string text = r.Name + " · " + r.Status + (r.Present && !locked ? (r.Sound ? "  (누르면 " + (r.On ? "음소거" : "소리 켜기") + ")" : "  (누르면 " + (r.On ? "끄기" : "켜기") + ")") : "")
+                + "\n단축키 " + MainForm.HotkeyText[i];   // 단추 자리 = 단축키 방향 (V_2.6)
             if (text == tipText) return;
             tipText = text;
             var br = ButtonRect(i);
