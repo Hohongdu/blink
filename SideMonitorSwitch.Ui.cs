@@ -1,4 +1,4 @@
-// 깜빡이 화면(UI): 대시보드 (V_2)
+﻿// 깜빡이 화면(UI): 대시보드 (V_2)
 //   한 화면에 왼쪽 모니터 · 노트북 · 오른쪽 모니터 · 소리 타일. 타일에서 바로 전원 · 밝기 · 음량 · 출력 장치를 다룬다.
 //   윗줄: 인사 · 요약 + [작업 시작] [퇴근] [최대 절전]
 //   키보드: 1~4 타일 고르기, ←→ 조절 (Shift = 1씩), Space 켜기/끄기 · 음소거, O 출력 장치, M 음소거, F5 새로 읽기, Esc 선택 풀기 · 숨기기
@@ -208,12 +208,12 @@ namespace SideMonitorSwitch
         readonly Color accent;
         string title = "", subtitle = "", status = "", output = "";
         Color statusColor = Theme.TextDim;
-        bool statusDot, present, toggleOn, toggleKnown, levelOn, muted, selected, busy, locked;
+        bool statusDot, present, toggleOn, toggleKnown, levelOn, muted, selected, busy, locked, syncOn;
         int value = -1;
         float spin;
         readonly Timer spinTimer = new Timer { Interval = 30 };
 
-        enum Part { None, Body, Toggle, Mute, Output, Slider, Value }
+        enum Part { None, Body, Toggle, Mute, Output, Slider, Value, Sync }
         Part hot = Part.None, down = Part.None;
         bool dragging;
 
@@ -221,6 +221,7 @@ namespace SideMonitorSwitch
         public event Action<Point> OutputClicked;     // 메뉴를 띄울 화면 좌표 (출력 칸 왼쪽 아래)
         public event Action<int> ValueChanging;
         public event Action ValueClicked;             // 숫자를 누름 → 직접 입력 (V_2.4)
+        public event Action SyncClicked;              // (노트북) 밝기 통일 단추 (V_2.7)
 
 
         public DeviceTile(TileKind kind, int number, Color accent)
@@ -249,6 +250,8 @@ namespace SideMonitorSwitch
 
         public void SetToggle(bool on, bool known) { toggleOn = on; toggleKnown = known; Invalidate(); }
         public void SetSound(string output, bool muted) { this.output = output; this.muted = muted; Invalidate(); }
+        // (노트북) 밝기 통일 단추를 누를 수 있는지: 노트북 밝기를 알고, 켜진 모니터가 하나 이상 (V_2.7)
+        public void SetSync(bool enabled) { if (syncOn != enabled) { syncOn = enabled; Invalidate(); } }
 
         public void SetLevel(int value, bool enabled)
         {
@@ -280,6 +283,7 @@ namespace SideMonitorSwitch
         RectangleF ToggleRect { get { return D(DesignW - 14 - 46, 14, 46, 26); } }
         RectangleF MuteRect { get { return D(DesignW - 14 - 42, 10, 42, 34); } }
         RectangleF OutputRect { get { return D(150, 12, 330, 30); } }
+        RectangleF SyncRect { get { return D(DesignW - 14 - 78, 13, 78, 28); } }   // 노트북 타일 오른쪽 위 (모니터의 전원 스위치 자리)
         RectangleF SliderHit { get { return Kind == TileKind.Sound ? D(34, 58, 478, 44) : D(32, 132, 104, 44); } }
         float TrackX0 { get { return (Kind == TileKind.Sound ? 46 : 42) * U; } }
         float TrackX1 { get { return (Kind == TileKind.Sound ? DesignW - 14 - 62 : DesignW - 14 - 46) * U; } }
@@ -293,6 +297,7 @@ namespace SideMonitorSwitch
             if (!ClientRectangle.Contains(p)) return Part.None;
             if (levelOn && ValueRect.Contains(p)) return Part.Value;
             if (Kind == TileKind.Monitor && present && ToggleRect.Contains(p)) return Part.Toggle;
+            if (Kind == TileKind.Laptop && SyncRect.Contains(p)) return Part.Sync;
             if (Kind == TileKind.Sound && MuteRect.Contains(p)) return Part.Mute;
             if (Kind == TileKind.Sound && OutputRect.Contains(p)) return Part.Output;
             if (SliderHit.Contains(p)) return Part.Slider;
@@ -328,6 +333,7 @@ namespace SideMonitorSwitch
         void PaintDisplayTop(Graphics g, float u)
         {
             if (Kind == TileKind.Monitor && present) PaintToggle(g, u);
+            if (Kind == TileKind.Laptop) PaintSync(g, u);
             Theme.DrawText(g, title, Theme.UiFont, 15.5f * u, FontStyle.Bold, present ? Theme.Text : Theme.TextFaint, D(14, 48, 158, 24), StringAlignment.Near);
             Theme.DrawText(g, subtitle, Theme.UiFont, 11.5f * u, FontStyle.Regular, Theme.TextDim, D(14, 72, 158, 18), StringAlignment.Near);
             PaintStatus(g, u, D(14, 96, 158, 22));
@@ -385,6 +391,19 @@ namespace SideMonitorSwitch
             using (var b = new SolidBrush(toggleKnown ? Color.White : Theme.Warn)) g.FillEllipse(b, knob);
         }
 
+        // 밝기 통일 단추: 노트북 밝기를 켜진 모니터들에 똑같이 (V_2.7)
+        void PaintSync(Graphics g, float u)
+        {
+            var r = SyncRect;
+            bool can = syncOn && !locked;
+            bool hotS = hot == Part.Sync && can;
+            Theme.FillRound(g, r, 8 * u, hotS ? Theme.SurfacePressed : Theme.Inset);
+            Theme.StrokeRound(g, r, 8 * u, hotS ? accent : Theme.Border, Math.Max(1f, u));
+            Color c = can ? (hotS ? accent : Theme.Text) : Theme.TextFaint;
+            Theme.DrawGlyph(g, Glyph.Bright, 11 * u, can ? accent : Theme.TextFaint, new RectangleF(r.X + 4 * u, r.Y, 20 * u, r.Height));
+            Theme.DrawText(g, "밝기 통일", Theme.UiFont, 11f * u, FontStyle.Bold, c, new RectangleF(r.X + 23 * u, r.Y, r.Width - 25 * u, r.Height), StringAlignment.Near);
+        }
+
         void PaintSlider(Graphics g, float u)
         {
             bool on = levelOn;
@@ -435,7 +454,7 @@ namespace SideMonitorSwitch
         {
             if (p == hot) return;
             hot = p;
-            bool clickable = !locked && (p == Part.Toggle || p == Part.Mute || p == Part.Output || (p == Part.Slider && levelOn));
+            bool clickable = !locked && (p == Part.Toggle || p == Part.Mute || p == Part.Output || (p == Part.Slider && levelOn) || (p == Part.Sync && syncOn));
             Cursor = !locked && p == Part.Value ? Cursors.IBeam : clickable ? Cursors.Hand : Cursors.Default;
             Invalidate();
         }
@@ -469,6 +488,7 @@ namespace SideMonitorSwitch
                 if (part == Part.Toggle) { var a = PowerClicked; if (a != null) a(); }
                 else if (part == Part.Mute) { var a = MuteClicked; if (a != null) a(); }
                 else if (part == Part.Value) { var a = ValueClicked; if (a != null) a(); }
+                else if (part == Part.Sync && syncOn) { var a = SyncClicked; if (a != null) a(); }
                 else if (part == Part.Output) { var a = OutputClicked; var r = OutputRect; if (a != null) a(PointToScreen(new Point((int)r.X, (int)r.Bottom + 4))); }
             }
             down = Part.None;
@@ -644,6 +664,7 @@ namespace SideMonitorSwitch
                 tiles[i].ValueClicked += delegate { BeginEdit(idx); };
                 tiles[i].ValueChanging += delegate (int v) { SetLevel(TargetOf[idx], v); };
                 if (SideOf[i] > 0) tiles[i].PowerClicked += delegate { TogglePower(SideOf[idx]); };
+                tiles[i].SyncClicked += delegate { CommitEdit(); SyncBrightness(); };
             }
             tiles[3].MuteClicked += delegate { ToggleMute(); };
             tiles[3].OutputClicked += delegate (Point p) { ShowOutputMenu(p); };
@@ -763,6 +784,7 @@ namespace SideMonitorSwitch
                     string st = !loaded ? "확인 중…" : hasBright ? "Windows 밝기와 같아요" : "밝기를 읽지 못했어요";
                     t.SetInfo(Names.Laptop, "내장 화면", st, hasBright || !loaded ? Theme.TextDim : Theme.Warn, false, true);
                     t.SetLevel(hasBright ? b : -1, hasBright);
+                    t.SetSync(loaded && hasBright && SyncTargets().Count > 0);
                 }
                 t.Locked = lockAll;
             }
@@ -988,6 +1010,41 @@ namespace SideMonitorSwitch
             if (key != 4) { int b; t.Pending = t.Written = brights.TryGetValue(key, out b) ? b : -1; }
             targets[key] = t;
             return t;
+        }
+
+        // 밝기 통일 (V_2.7): 켜져 있고 밝기를 읽을 수 있는 모니터 (1 왼쪽 · 2 오른쪽)
+        List<int> SyncTargets()
+        {
+            var list = new List<int>();
+            for (int side = 1; side <= 2; side++)
+            {
+                int p, b;
+                if (!sides.ContainsKey(side)) continue;
+                if (!powers.TryGetValue(side, out p) || p != 1) continue;
+                if (!brights.TryGetValue(side, out b) || b < 0) continue;
+                list.Add(side);
+            }
+            return list;
+        }
+
+        // 노트북 밝기를 켜진 모니터들에 똑같이 쓴다. 쓰기는 SetLevel 의 대기열을 그대로 탄다 (DDC 명령은 한 번에 하나씩)
+        void SyncBrightness()
+        {
+            if (busy || SceneControl.Running) return;
+            int lb;
+            if (!brights.TryGetValue(3, out lb) || lb < 0) { ShowMessage(Names.Laptop + " 밝기를 읽지 못했어요", Theme.Warn, true); return; }
+            var list = SyncTargets();
+            if (list.Count == 0) { ShowMessage("켜져 있는 모니터가 없어요", Theme.Warn, true); return; }
+            int changed = 0;
+            foreach (int side in list)
+            {
+                int b; brights.TryGetValue(side, out b);
+                if (b == lb) continue;
+                SetLevel(side, lb);
+                changed++;
+            }
+            if (changed == 0) ShowMessage("이미 모두 같은 밝기예요 (" + lb + ")", Theme.TextDim, true);
+            else ShowMessage("모니터 밝기를 " + Names.Laptop + "과 같게 맞추는 중… (" + lb + ")", Theme.Light, false);
         }
 
         // 화면은 바로 바꾸고, 장치에는 백그라운드에서 마지막 값만 쓴다
