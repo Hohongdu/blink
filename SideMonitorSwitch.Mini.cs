@@ -6,7 +6,8 @@
 //   배치 = 책상 순서 (V_2.5): [왼쪽 모니터] [소리] [오른쪽 모니터] — 자리로 좌우를 알 수 있어 색 구분은 없앰.
 //   색은 상태만 나타낸다: 켜짐 = 초록, 꺼짐 = 회색, 음소거 = 빨강, 응답 없음 = 주황 (대시보드 스위치와 같은 뜻)
 //   안 쓸 때 흐리게 (V_2.8): 떠 있는 위젯은 마우스가 없으면 반투명, 마우스를 올리거나 상태가 바뀌면(단축키 등) 잠깐 또렷하게.
-//   밝기 · 음량 · 출력 장치 · 장면은 큰 창에서. 상태 · 장치 조작은 모두 MainForm 이 맡는다.
+//   휠로 밝기 · 음량 (V_2.9): 모니터 단추 위에서 휠 = 그 모니터 밝기 ±5, 소리 단추 위에서 휠 = 음량 ±2. 단추에 숫자가 잠깐 뜬다.
+//   출력 장치 · 장면은 큰 창에서. 상태 · 장치 조작은 모두 MainForm 이 맡는다.
 using System;
 using System.Drawing;
 using System.Runtime.InteropServices;
@@ -24,6 +25,8 @@ namespace SideMonitorSwitch
         public bool On, Known;        // 스위치 위치 / 상태를 알고 있는지
         public bool Busy;             // 이 줄의 장치를 바꾸는 중
         public bool Sound;            // 소리 단추 (꺼짐 = 음소거)
+        public int Level = -1;        // 밝기 · 음량 (모르면 -1) (V_2.9)
+        public bool LevelOn;          // 휠로 바꿀 수 있는지 (모니터가 켜져 있고 밝기를 앎)
     }
 
     // 미니 위젯 위치 · 켜짐 기억 (HKCU\Software\Kkambbagi)
@@ -86,6 +89,11 @@ namespace SideMonitorSwitch
 
         public event Action ExpandClicked, CloseClicked, Hovered;
         public event Action<int> RowClicked;   // 단추 자리: 0 왼쪽 모니터, 1 소리, 2 오른쪽 모니터
+        public event Action<int, int> RowWheel;   // (단추 자리, 휠 칸 수 +위 / -아래) (V_2.9)
+
+        // 휠로 바꾼 값을 단추에 잠깐 보여 준다 (V_2.9)
+        int wheelAcc, levelRow = -1;
+        readonly Timer levelTimer = new Timer { Interval = 1500 };
 
         // 설계 단위 (화면 배율을 곱해 그린다)
         const float Pad = 6, GripW = 16, Btn = 40, Gap = 4;
@@ -107,6 +115,7 @@ namespace SideMonitorSwitch
                      ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
             ClientSize = new Size(Px(DesignW), Px(DesignH));
             spinTimer.Tick += delegate { spin = (spin + 14) % 360; Invalidate(); };
+            levelTimer.Tick += delegate { levelTimer.Stop(); levelRow = -1; Invalidate(); };
 
             menu.Renderer = new DarkMenuRenderer();
             menu.Font = new Font(Theme.UiFont, 10f);
@@ -133,7 +142,7 @@ namespace SideMonitorSwitch
 
         protected override void Dispose(bool disposing)
         {
-            if (disposing) { spinTimer.Dispose(); motion.Dispose(); tip.Dispose(); menu.Dispose(); }
+            if (disposing) { spinTimer.Dispose(); motion.Dispose(); levelTimer.Dispose(); tip.Dispose(); menu.Dispose(); }
             base.Dispose(disposing);
         }
 
@@ -333,7 +342,16 @@ namespace SideMonitorSwitch
 
             Theme.FillRound(g, br, 9 * u, fill);
             Theme.StrokeRound(g, br, 9 * u, isHot ? Theme.Text : stroke, Math.Max(1f, u));
-            Theme.DrawGlyph(g, r.Glyph, 17 * u, glyphC, br);
+            if (levelRow == i && r.Level >= 0)
+            {
+                // 휠로 바꾸는 중: 그림 대신 숫자 + 아래 막대 (V_2.9)
+                Theme.DrawText(g, r.Level.ToString(), Theme.NumberFont, 15 * u, FontStyle.Bold, glyphC, new RectangleF(br.X, br.Y - 2 * u, br.Width, br.Height), StringAlignment.Center);
+                float bx = br.X + 8 * u, bw = br.Width - 16 * u, by = br.Bottom - 7 * u, bh = Math.Max(2f, 2.5f * u);
+                Theme.FillRound(g, new RectangleF(bx, by, bw, bh), bh / 2, Theme.Track);
+                float fw = bw * Math.Min(100, r.Level) / 100f;
+                if (fw > 1) Theme.FillRound(g, new RectangleF(bx, by, fw, bh), bh / 2, glyphC);
+            }
+            else Theme.DrawGlyph(g, r.Glyph, 17 * u, glyphC, br);
 
             if (r.Busy)
             {
@@ -351,7 +369,8 @@ namespace SideMonitorSwitch
             if (i < 0 || i >= rows.Length) { tip.Hide(this); tipText = null; return; }
             var r = rows[i];
             string text = r.Name + " · " + r.Status + (r.Present && !locked ? (r.Sound ? "  (누르면 " + (r.On ? "음소거" : "소리 켜기") + ")" : "  (누르면 " + (r.On ? "끄기" : "켜기") + ")") : "")
-                + "\n단축키 " + MainForm.HotkeyText[i];   // 단추 자리 = 단축키 방향 (V_2.6)
+                + "\n단축키 " + MainForm.HotkeyText[i]   // 단추 자리 = 단축키 방향 (V_2.6)
+                + (r.LevelOn && !locked ? " · 휠 = " + (r.Sound ? "음량 " : "밝기 ") + r.Level : "");   // (V_2.9)
             if (text == tipText) return;
             tipText = text;
             var br = ButtonRect(i);
@@ -366,6 +385,23 @@ namespace SideMonitorSwitch
             hot = part;
             Cursor = part == -2 && Floating ? Cursors.SizeAll : part >= 0 && !locked && rows[part].Present ? Cursors.Hand : Cursors.Default;
             ShowTip(part);
+            Invalidate();
+        }
+
+        // 휠 = 밝기 · 음량 (V_2.9). 터치패드처럼 120 보다 작게 오는 값은 모았다가 한 칸으로
+        protected override void OnMouseWheel(MouseEventArgs e)
+        {
+            base.OnMouseWheel(e);
+            int part = HitTest(e.Location);
+            if (part < 0 || locked || !rows[part].Present || !rows[part].LevelOn) { wheelAcc = 0; return; }
+            if (part != levelRow) wheelAcc = 0;
+            wheelAcc += e.Delta;
+            int steps = wheelAcc / 120;
+            if (steps == 0) return;
+            wheelAcc -= steps * 120;
+            levelRow = part;
+            levelTimer.Stop(); levelTimer.Start();
+            var a = RowWheel; if (a != null) a(part, steps);
             Invalidate();
         }
 
@@ -447,6 +483,7 @@ namespace SideMonitorSwitch
         {
             var m = new MiniForm(isFloating, scale);
             m.RowClicked += delegate (int row) { MiniToggle(row); };
+            m.RowWheel += delegate (int row, int steps) { MiniWheel(row, steps); };
             m.ExpandClicked += delegate { popup.Hide(); ShowFromTray(); };
             m.CloseClicked += delegate { MiniOn = false; UpdateFloating(); };
             m.Hovered += delegate { RefreshSoon(); };
@@ -492,6 +529,17 @@ namespace SideMonitorSwitch
             UpdateFloating();
         }
 
+        // 위젯 단추 위 휠 (V_2.9): 모니터 = 밝기 ±5, 소리 = 음량 ±2 (음량을 바꾸면 음소거도 풀린다)
+        void MiniWheel(int row, int steps)
+        {
+            if (busy || SceneControl.Running || !loaded) return;
+            if (row == 1) { if (volume >= 0) SetLevel(4, volume + steps * 2); return; }
+            int side = row == 0 ? 1 : 2, p, b;
+            if (!powers.TryGetValue(side, out p) || p != 1) return;
+            if (!brights.TryGetValue(side, out b) || b < 0) return;
+            SetLevel(side, b + steps * 5);
+        }
+
         // 단추 자리 = 책상 순서: 0 왼쪽 모니터, 1 소리, 2 오른쪽 모니터 (V_2.5)
         void MiniToggle(int row)
         {
@@ -525,14 +573,16 @@ namespace SideMonitorSwitch
             var list = new MiniRow[3];
             for (int side = 1; side <= 2; side++)
             {
-                int p = -1;
+                int p = -1, b;
                 bool present = sides.ContainsKey(side);
                 if (present && !powers.TryGetValue(side, out p)) p = -1;
+                bool hasBright = brights.TryGetValue(side, out b) && b >= 0;
                 var r = new MiniRow
                 {
                     Glyph = Glyph.Monitor, Name = Names.Monitor(side),
                     Present = present || !loaded, On = p == 1, Known = p >= 1,
-                    Busy = tiles[side == 1 ? 0 : 2].Busy
+                    Busy = tiles[side == 1 ? 0 : 2].Busy,
+                    Level = hasBright ? b : -1, LevelOn = loaded && present && p == 1 && hasBright
                 };
                 if (!loaded) { r.Status = "확인 중…"; r.StatusColor = Theme.TextFaint; }
                 else if (!present) { r.Status = "연결 안 됨"; r.StatusColor = Theme.TextFaint; }
@@ -545,6 +595,7 @@ namespace SideMonitorSwitch
             {
                 Glyph = muted ? Glyph.Mute : Glyph.Volume, Name = "소리", Sound = true,
                 Present = true, On = !muted, Known = known || !loaded,
+                Level = volume, LevelOn = loaded && known,
                 Status = !loaded ? "확인 중…" : !known ? "응답 없음" : muted ? "음소거" : "켜짐 · " + DefaultOutputShort(),
                 StatusColor = !loaded ? Theme.TextFaint : !known ? Theme.Warn : muted ? Theme.Off : Theme.On
             };
