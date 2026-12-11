@@ -712,6 +712,7 @@ namespace SideMonitorSwitch
             base.OnHandleCreated(e);
             try { int dark = 1; Native.DwmSetWindowAttribute(Handle, Native.DWMWA_USE_IMMERSIVE_DARK_MODE, ref dark, sizeof(int)); }
             catch { }
+            RegisterHotkeys();   // 손잡이가 다시 만들어졌을 때 전역 단축키 다시 걸기 (V_2.6)
         }
 
         protected override void Dispose(bool disposing)

@@ -279,6 +279,9 @@ namespace SideMonitorSwitch
             menu.Items.Add("작업 시작  (Ctrl + Copilot)", null, delegate { TrayStartWork(); });
             menu.Items.Add("퇴근 5초 뒤  (Copilot)", null, delegate { BeginLeaveCountdown(); });
             menu.Items.Add(new ToolStripSeparator());
+            // 전역 단축키 안내 (누르는 항목이 아니라 보여 주기만)
+            menu.Items.Add(new ToolStripMenuItem("Ctrl+Alt  ←  왼쪽 모니터 · ↓ 음소거 · → 오른쪽 모니터") { Enabled = false });
+            menu.Items.Add(new ToolStripSeparator());
             miMini = new ToolStripMenuItem("미니 위젯");
             miMini.Click += delegate { ToggleMiniFromMenu(); };
             menu.Items.Add(miMini);
@@ -308,6 +311,7 @@ namespace SideMonitorSwitch
 
             // 훅은 이 UI 스레드의 메시지 루프에서 불린다. 생성자가 CreateGraphics 로 손잡이를 이미 만들었으므로 바로 건다.
             if (!CopilotKey.Install()) Balloon("Copilot 키를 연결하지 못했어요. 깜빡이를 다시 켜 주세요.", ToolTipIcon.Warning);
+            SetupHotkeys();   // Ctrl+Alt+← · ↓ · → (V_2.6)
             // 최대 절전에서 깨어나면 훅을 다시 건다 (혹시 풀렸을 때를 대비)
             SystemEvents.PowerModeChanged += OnPowerModeChanged;
 
