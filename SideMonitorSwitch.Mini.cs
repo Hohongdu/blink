@@ -89,7 +89,7 @@ namespace SideMonitorSwitch
         string lastSig;
 
         // 가장자리 자동 숨김 (V_2.10)
-        const float StripD = 5;                  // 숨었을 때 남는 줄 두께 (설계 단위)
+        const float StripD = 9;                  // 숨었을 때 남는 줄 두께 (설계 단위). V_2.15: 5 → 9, 너무 가늘어 꺼진 것처럼 보였다
         Point dockPos;                           // 나와 있을 때 자리 (붙인 자리)
         int hideEdge = -1;                       // 숨을 가장자리: 0 왼 · 1 위 · 2 오른 · 3 아래, -1 = 숨지 않음
         bool hiddenNow;
@@ -108,6 +108,7 @@ namespace SideMonitorSwitch
         }
 
         public event Action ExpandClicked, CloseClicked, Hovered;
+        public event Action AutoHidden;   // 가장자리로 숨었을 때 (처음 한 번 알림용, V_2.15)
         public event Action<int> RowClicked;   // 단추 자리: 0 왼쪽 모니터, 1 소리, 2 오른쪽 모니터
         public event Action<int, int> RowWheel;   // (단추 자리, 휠 칸 수 +위 / -아래) (V_2.9)
 
@@ -263,10 +264,10 @@ namespace SideMonitorSwitch
             bool hold = inside || moving || menu.Visible || anyBusy || now < showUntil;
             bool animating = false;
 
-            // 자리: 바깥 가장자리에 붙어 있고 0.8초 동안 손대지 않으면 밖으로 미끄러져 숨는다 (V_2.10)
+            // 자리: 바깥 가장자리에 붙어 있고 1.5초 동안 손대지 않으면 밖으로 미끄러져 숨는다 (V_2.10, V_2.15 에서 0.8 → 1.5초)
             if (!moving)
             {
-                bool wantHide = AutoHideOn && hideEdge >= 0 && !hold && (now - lastInside).TotalMilliseconds > 800;
+                bool wantHide = AutoHideOn && hideEdge >= 0 && !hold && (now - lastInside).TotalMilliseconds > 1500;
                 Point target = wantHide ? HiddenPos() : dockPos;
                 if (Location != target)
                 {
@@ -278,7 +279,12 @@ namespace SideMonitorSwitch
                     animating = true;
                 }
                 bool nowHidden = wantHide && Location == target;
-                if (nowHidden != hiddenNow) { hiddenNow = nowHidden; if (hiddenNow) ShowTip(-1); Invalidate(); }
+                if (nowHidden != hiddenNow)
+                {
+                    hiddenNow = nowHidden;
+                    if (hiddenNow) { ShowTip(-1); var a = AutoHidden; if (a != null) a(); }
+                    Invalidate();
+                }
             }
 
             // 투명도 (V_2.8). 숨어 있을 때는 남은 줄이 잘 보이게 또렷하게
@@ -437,19 +443,21 @@ namespace SideMonitorSwitch
 
             Theme.StrokeRound(g, new RectangleF(0.5f, 0.5f, Width - 1, Height - 1), 8 * u, Theme.Border, Math.Max(1f, u));
 
-            // 숨어 있을 때: 화면에 남은 줄 위에 손잡이 막대 (여기에 마우스를 대면 나온다) (V_2.10)
+            // 숨어 있을 때: 화면에 남은 줄을 초록으로 물들이고 가운데에 초록 손잡이 (여기에 마우스를 대면 나온다) (V_2.10)
+            // V_2.15: 회색 가는 막대는 거의 안 보여 "프로그램이 꺼졌다" 고 느껴졌다 → 띠 전체를 칠하고 손잡이를 진하게
             if (hiddenNow)
             {
-                float s = Px(StripD), t = Math.Max(2f, 2.5f * u);
-                RectangleF bar;
+                float s = Px(StripD), t = Math.Max(3f, 3.5f * u);
+                RectangleF strip, bar;
                 switch (hideEdge)
                 {
-                    case 0: bar = new RectangleF(Width - s / 2 - t / 2, Height * 0.2f, t, Height * 0.6f); break;
-                    case 2: bar = new RectangleF(s / 2 - t / 2, Height * 0.2f, t, Height * 0.6f); break;
-                    case 1: bar = new RectangleF(Width * 0.3f, Height - s / 2 - t / 2, Width * 0.4f, t); break;
-                    default: bar = new RectangleF(Width * 0.3f, s / 2 - t / 2, Width * 0.4f, t); break;
+                    case 0: strip = new RectangleF(Width - s, 0, s, Height); bar = new RectangleF(Width - s / 2 - t / 2, Height * 0.18f, t, Height * 0.64f); break;
+                    case 2: strip = new RectangleF(0, 0, s, Height); bar = new RectangleF(s / 2 - t / 2, Height * 0.18f, t, Height * 0.64f); break;
+                    case 1: strip = new RectangleF(0, Height - s, Width, s); bar = new RectangleF(Width * 0.25f, Height - s / 2 - t / 2, Width * 0.5f, t); break;
+                    default: strip = new RectangleF(0, 0, Width, s); bar = new RectangleF(Width * 0.25f, s / 2 - t / 2, Width * 0.5f, t); break;
                 }
-                Theme.FillRound(g, bar, t / 2, Theme.TextDim);
+                using (var b = new SolidBrush(Theme.Mix(Theme.Surface, Theme.On, 0.25f))) g.FillRectangle(b, strip);
+                Theme.FillRound(g, bar, t / 2, Theme.On);
             }
         }
 
@@ -631,6 +639,14 @@ namespace SideMonitorSwitch
             m.ExpandClicked += delegate { popup.Hide(); ShowFromTray(); };
             m.CloseClicked += delegate { MiniOn = false; UpdateFloating(); };
             m.Hovered += delegate { RefreshSoon(); };
+            // 처음 숨을 때 한 번만: 꺼진 게 아니라 숨었다고 알려 준다 (V_2.15)
+            if (isFloating)
+                m.AutoHidden += delegate
+                {
+                    if (MiniSettings.Get("MiniHideTold", 0) == 1) return;
+                    MiniSettings.Set("MiniHideTold", 1);
+                    Balloon("위젯이 화면 가장자리에 숨었어요. 가장자리의 초록 줄에 마우스를 대면 다시 나와요.\n숨기지 않으려면 위젯 오른쪽 클릭 → \"가장자리에 붙이면 숨기기\" 를 끄세요.", ToolTipIcon.Info);
+                };
             return m;
         }
 
