@@ -52,6 +52,57 @@ namespace SideMonitorSwitch
         }
     }
 
+    // 말풍선(툴팁)도 어둡게 (V_2.14): Windows 기본 말풍선은 밝은 색이라 위젯 · 큰 창 옆에서 튄다
+    static class DarkTip
+    {
+        public static void Apply(ToolTip tip)
+        {
+            tip.OwnerDraw = true;
+            tip.BackColor = Theme.Surface;
+            tip.ForeColor = Theme.Text;
+            tip.Popup += delegate (object s, PopupEventArgs e)
+            {
+                string text = ((ToolTip)s).GetToolTip(e.AssociatedControl);
+                if (string.IsNullOrEmpty(text)) text = shown;   // tip.Show(text, …) 로 띄운 말풍선은 GetToolTip 이 비어 있다
+                e.ToolTipSize = Measure(text);
+            };
+            tip.Draw += delegate (object s, DrawToolTipEventArgs e) { Paint(e.Graphics, e.Bounds, e.ToolTipText); };
+        }
+
+        public static Size Measure(string text)
+        {
+            using (var f = TipFont())
+            {
+                var sz = TextRenderer.MeasureText(text ?? "", f);
+                int pad = (int)Math.Round(f.Height * 0.55f);
+                return new Size(sz.Width + pad * 2, sz.Height + pad);
+            }
+        }
+
+        public static void Paint(Graphics g, Rectangle b, string text)
+        {
+            using (var bg = new SolidBrush(Theme.Surface)) g.FillRectangle(bg, b);
+            using (var p = new Pen(Theme.BorderHover)) g.DrawRectangle(p, b.X, b.Y, b.Width - 1, b.Height - 1);
+            using (var f = TipFont())
+            {
+                int pad = (int)Math.Round(f.Height * 0.55f);
+                TextRenderer.DrawText(g, text, f, new Rectangle(b.X + pad, b.Y, b.Width - pad, b.Height), Theme.Text,
+                                      TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
+            }
+        }
+
+        static Font TipFont() { return new Font(Theme.UiFont, 9.5f); }
+
+        static string shown;
+
+        // 글자를 직접 넘겨 띄우는 말풍선 (위젯 단추 아래)
+        public static void Show(ToolTip tip, string text, IWin32Window owner, int x, int y, int ms)
+        {
+            shown = text;
+            tip.Show(text, owner, x, y, ms);
+        }
+    }
+
     // 단추: 아이콘 + 글자 (글자가 없으면 아이콘만, 아이콘이 없으면 글자만 — 어느 쪽이든 가운데)
     class PillButton : Control
     {
