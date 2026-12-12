@@ -557,12 +557,23 @@ namespace SideMonitorSwitch
             base.OnRenderItemText(e);
         }
 
+        // 켜진 메뉴 항목: 체크박스(DarkCheck)와 같은 초록 둥근 칸 + ✓ (V_2.14)
         protected override void OnRenderItemCheck(ToolStripItemImageRenderEventArgs e)
         {
             var r = e.ImageRectangle;
-            float d = Math.Min(r.Width, r.Height) * 0.45f;
-            e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-            using (var b = new SolidBrush(Theme.On)) e.Graphics.FillEllipse(b, r.X + (r.Width - d) / 2, r.Y + (r.Height - d) / 2, d, d);
+            float s = Math.Max(Math.Min(r.Width, r.Height) * 0.9f, e.Item.Height * 0.52f);   // 메뉴 그림 칸은 배율을 따라 커지지 않아 줄 높이로 정한다
+            var box = new RectangleF(r.X + (r.Width - s) / 2, r.Y + (r.Height - s) / 2, s, s);
+            Theme.Prepare(e.Graphics);
+            Theme.FillRound(e.Graphics, box, s * 0.25f, e.Item.Enabled ? Theme.On : Theme.Border);
+            Draw.Check(e.Graphics, box, Theme.Bg, Math.Max(1.6f, s * 0.12f));
+        }
+
+        // 메뉴 바깥 테두리 · 구분선도 둥근 창과 같은 색으로
+        protected override void OnRenderSeparator(ToolStripSeparatorRenderEventArgs e)
+        {
+            var b = e.Item.ContentRectangle;
+            int y = b.Y + b.Height / 2;
+            using (var p = new Pen(Theme.Divider)) e.Graphics.DrawLine(p, b.X + 8, y, b.Right - 8, y);
         }
     }
 
@@ -591,7 +602,9 @@ namespace SideMonitorSwitch
         int selected;   // 0 = 고른 타일 없음
         readonly Label lblGreeting, lblSummary, lblMessage;
         readonly PillButton btnStart, btnLeave, btnHibernate;
-        readonly ToolTip tips = new ToolTip();
+        readonly ToolTip tips = MakeTips();
+
+        static ToolTip MakeTips() { var t = new ToolTip(); DarkTip.Apply(t); return t; }   // 어두운 말풍선 (V_2.14)
         readonly ContextMenuStrip outputMenu = new ContextMenuStrip();
         readonly Timer messageTimer = new Timer { Interval = 5000 };
         // 숫자 직접 입력 (V_2.4): 타일의 숫자를 누르면 이 칸이 그 자리에 겹쳐 나온다

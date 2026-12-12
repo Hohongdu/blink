@@ -75,7 +75,7 @@ namespace SideMonitorSwitch
         bool locked;
         float spin;
         readonly Timer spinTimer = new Timer { Interval = 30 };
-        readonly ToolTip tip = new ToolTip { InitialDelay = 400, ShowAlways = true };
+        readonly ToolTip tip = new ToolTip { InitialDelay = 400, ShowAlways = true };   // 어둡게: 생성자에서 DarkTip.Apply (V_2.14)
         readonly ContextMenuStrip menu = new ContextMenuStrip();
         DateTime hiddenAt = DateTime.MinValue;
         int hot = -1, down = -1;          // 단추 번호, -2 = 손잡이
@@ -136,6 +136,7 @@ namespace SideMonitorSwitch
             ClientSize = new Size(Px(DesignW), Px(DesignH));
             spinTimer.Tick += delegate { spin = (spin + 14) % 360; Invalidate(); };
             levelTimer.Tick += delegate { levelTimer.Stop(); levelRow = -1; Invalidate(); };
+            DarkTip.Apply(tip);
 
             menu.Renderer = new DarkMenuRenderer();
             menu.Font = new Font(Theme.UiFont, 10f);
@@ -460,17 +461,29 @@ namespace SideMonitorSwitch
             Color accent = Theme.On;
             bool isHot = hot == i && !locked && r.Present;
 
-            Color fill = Theme.Inset, stroke = Theme.Border, glyphC = Theme.TextFaint;
-            if (!r.Present) { }
-            else if (!r.Known) { stroke = Theme.Warn; glyphC = Theme.Warn; }
-            else if (r.On) { fill = Theme.Mix(Theme.Surface, accent, 0.22f); stroke = accent; glyphC = accent; }
-            else if (r.Sound) { fill = Theme.Mix(Theme.Surface, Theme.Off, 0.18f); stroke = Theme.Off; glyphC = Theme.Off; }   // 음소거
-            else glyphC = Theme.TextDim;   // 꺼짐(대기): 회색
-            if (isHot) fill = Theme.Mix(fill, Color.White, 0.08f);
+            // V_2.14: 큰 창의 단추 · 선택 막대와 같은 규칙 — 상태색을 22% 섞은 바탕 + 75% 섞은 테두리,
+            //         마우스를 올리면 한 단계 진하게, 누르면 더 진하게 + 그림이 살짝 내려감
+            bool isDown = down == i && isHot;
+            Color tone = !r.Present ? Theme.Border : !r.Known ? Theme.Warn : r.On ? accent : r.Sound ? Theme.Off : Theme.TextDim;
+            bool lit = r.Present && (!r.Known || r.On || r.Sound);   // 켜짐 · 음소거 · 응답 없음은 색을 칠한다
+            Color fill, stroke, glyphC;
+            if (lit)
+            {
+                fill = Theme.Mix(Theme.Surface, tone, isDown ? 0.34f : isHot ? 0.28f : 0.20f);
+                stroke = Theme.Mix(Theme.Border, tone, isHot ? 1f : 0.75f);
+                glyphC = tone;
+            }
+            else
+            {
+                fill = isDown ? Theme.SurfacePressed : isHot ? Theme.SurfaceHover : Theme.Inset;
+                stroke = isHot ? Theme.BorderHover : Theme.Border;
+                glyphC = r.Present ? (isHot ? Theme.Text : Theme.TextDim) : Theme.TextFaint;   // 꺼짐(대기): 회색, 없음: 흐리게
+            }
             if (locked && !r.Busy) { fill = Theme.Mix(fill, Theme.Surface, 0.5f); glyphC = Theme.Mix(glyphC, Theme.Surface, 0.4f); }
 
-            Theme.FillRound(g, br, 9 * u, fill);
-            Theme.StrokeRound(g, br, 9 * u, isHot ? Theme.Text : stroke, Math.Max(1f, u));
+            Theme.FillRound(g, br, 8 * u, fill);
+            Theme.StrokeRound(g, br, 8 * u, stroke, Math.Max(1f, u));
+            if (isDown) br.Offset(0, 0.5f * u);
             if (levelRow == i && r.Level >= 0)
             {
                 // 휠로 바꾸는 중: 그림 대신 숫자 + 아래 막대 (V_2.9)
@@ -503,7 +516,7 @@ namespace SideMonitorSwitch
             if (text == tipText) return;
             tipText = text;
             var br = ButtonRect(i);
-            tip.Show(text, this, (int)br.X, (int)(br.Bottom + 6 * u), 3000);
+            DarkTip.Show(tip, text, this, (int)br.X, (int)(br.Bottom + 6 * u), 3000);
         }
 
         protected override void OnMouseMove(MouseEventArgs e)
@@ -562,6 +575,7 @@ namespace SideMonitorSwitch
                 return;
             }
             down = part;
+            Invalidate();
         }
 
         protected override void OnMouseUp(MouseEventArgs e)
@@ -570,6 +584,7 @@ namespace SideMonitorSwitch
             int part = HitTest(e.Location);
             int was = down;
             down = -1;
+            Invalidate();
             if (e.Button != MouseButtons.Left || part != was || part < 0 || locked || !rows[part].Present) return;
             var a = RowClicked; if (a != null) a(part);
         }
