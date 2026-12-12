@@ -162,6 +162,7 @@ namespace SideMonitorSwitch
         public const string Moon = "";
         public const string Play = "";
         public const string Speaker = "";
+        public const string Clock = "\uE823";   // 시간대 자동 밝기 (V_2.11)
         public const string Down = "";
     }
 
@@ -213,7 +214,7 @@ namespace SideMonitorSwitch
         float spin;
         readonly Timer spinTimer = new Timer { Interval = 30 };
 
-        enum Part { None, Body, Toggle, Mute, Output, Slider, Value, Sync }
+        enum Part { None, Body, Toggle, Mute, Output, Slider, Value, Sync, Schedule }
         Part hot = Part.None, down = Part.None;
         bool dragging;
 
@@ -222,6 +223,7 @@ namespace SideMonitorSwitch
         public event Action<int> ValueChanging;
         public event Action ValueClicked;             // 숫자를 누름 → 직접 입력 (V_2.4)
         public event Action SyncClicked;              // (노트북) 밝기 통일 단추 (V_2.7)
+        public event Action ScheduleClicked;          // (노트북) 아랫줄 "자동 밝기" 글자 → 밝기 일정 창 (V_2.11)
 
 
         public DeviceTile(TileKind kind, int number, Color accent)
@@ -283,7 +285,8 @@ namespace SideMonitorSwitch
         RectangleF ToggleRect { get { return D(DesignW - 14 - 46, 14, 46, 26); } }
         RectangleF MuteRect { get { return D(DesignW - 14 - 42, 10, 42, 34); } }
         RectangleF OutputRect { get { return D(150, 12, 330, 30); } }
-        RectangleF SyncRect { get { return D(DesignW - 14 - 78, 13, 78, 28); } }   // 노트북 타일 오른쪽 위 (모니터의 전원 스위치 자리)
+        RectangleF SyncRect { get { return D(DesignW - 14 - 78, 13, 78, 28); } }
+        RectangleF StatusRect { get { return D(14, 96, 158, 22); } }   // 상태 줄 (노트북: 누르면 밝기 일정)   // 노트북 타일 오른쪽 위 (모니터의 전원 스위치 자리)
         RectangleF SliderHit { get { return Kind == TileKind.Sound ? D(34, 58, 478, 44) : D(32, 132, 104, 44); } }
         float TrackX0 { get { return (Kind == TileKind.Sound ? 46 : 42) * U; } }
         float TrackX1 { get { return (Kind == TileKind.Sound ? DesignW - 14 - 62 : DesignW - 14 - 46) * U; } }
@@ -298,6 +301,7 @@ namespace SideMonitorSwitch
             if (levelOn && ValueRect.Contains(p)) return Part.Value;
             if (Kind == TileKind.Monitor && present && ToggleRect.Contains(p)) return Part.Toggle;
             if (Kind == TileKind.Laptop && SyncRect.Contains(p)) return Part.Sync;
+            if (Kind == TileKind.Laptop && StatusRect.Contains(p)) return Part.Schedule;
             if (Kind == TileKind.Sound && MuteRect.Contains(p)) return Part.Mute;
             if (Kind == TileKind.Sound && OutputRect.Contains(p)) return Part.Output;
             if (SliderHit.Contains(p)) return Part.Slider;
@@ -336,7 +340,7 @@ namespace SideMonitorSwitch
             if (Kind == TileKind.Laptop) PaintSync(g, u);
             Theme.DrawText(g, title, Theme.UiFont, 15.5f * u, FontStyle.Bold, present ? Theme.Text : Theme.TextFaint, D(14, 48, 158, 24), StringAlignment.Near);
             Theme.DrawText(g, subtitle, Theme.UiFont, 11.5f * u, FontStyle.Regular, Theme.TextDim, D(14, 72, 158, 18), StringAlignment.Near);
-            PaintStatus(g, u, D(14, 96, 158, 22));
+            PaintStatus(g, u, StatusRect);
         }
 
         void PaintSoundTop(Graphics g, float u)
@@ -366,6 +370,18 @@ namespace SideMonitorSwitch
         {
             if (string.IsNullOrEmpty(status)) return;
             float x = r.X;
+            if (Kind == TileKind.Laptop)
+            {
+                // 노트북: 시계 그림 + 일정 글자, 마우스를 올리면 밑줄 (누르면 밝기 일정 창) (V_2.11)
+                Theme.DrawGlyph(g, Glyph.Clock, 11 * u, statusColor, new RectangleF(x, r.Y, 14 * u, r.Height));
+                x += 19 * u;
+                if (hot == Part.Schedule && !locked)
+                {
+                    float tw = Theme.TextWidth(g, status, Theme.UiFont, 12f * u, FontStyle.Bold);
+                    using (var p = new Pen(statusColor, Math.Max(1f, u)) { DashStyle = DashStyle.Dot })
+                        g.DrawLine(p, x, r.Bottom - 1 * u, Math.Min(r.Right, x + tw + 4 * u), r.Bottom - 1 * u);
+                }
+            }
             if (statusDot)
             {
                 float d = 8 * u;
@@ -454,7 +470,7 @@ namespace SideMonitorSwitch
         {
             if (p == hot) return;
             hot = p;
-            bool clickable = !locked && (p == Part.Toggle || p == Part.Mute || p == Part.Output || (p == Part.Slider && levelOn) || (p == Part.Sync && syncOn));
+            bool clickable = !locked && (p == Part.Toggle || p == Part.Mute || p == Part.Output || (p == Part.Slider && levelOn) || (p == Part.Sync && syncOn) || p == Part.Schedule);
             Cursor = !locked && p == Part.Value ? Cursors.IBeam : clickable ? Cursors.Hand : Cursors.Default;
             Invalidate();
         }
@@ -489,6 +505,7 @@ namespace SideMonitorSwitch
                 else if (part == Part.Mute) { var a = MuteClicked; if (a != null) a(); }
                 else if (part == Part.Value) { var a = ValueClicked; if (a != null) a(); }
                 else if (part == Part.Sync && syncOn) { var a = SyncClicked; if (a != null) a(); }
+                else if (part == Part.Schedule) { var a = ScheduleClicked; if (a != null) a(); }
                 else if (part == Part.Output) { var a = OutputClicked; var r = OutputRect; if (a != null) a(PointToScreen(new Point((int)r.X, (int)r.Bottom + 4))); }
             }
             down = Part.None;
@@ -665,6 +682,7 @@ namespace SideMonitorSwitch
                 tiles[i].ValueChanging += delegate (int v) { SetLevel(TargetOf[idx], v); };
                 if (SideOf[i] > 0) tiles[i].PowerClicked += delegate { TogglePower(SideOf[idx]); };
                 tiles[i].SyncClicked += delegate { CommitEdit(); SyncBrightness(); };
+                tiles[i].ScheduleClicked += delegate { OpenSchedule(); };
             }
             tiles[3].MuteClicked += delegate { ToggleMute(); };
             tiles[3].OutputClicked += delegate (Point p) { ShowOutputMenu(p); };
@@ -781,8 +799,10 @@ namespace SideMonitorSwitch
                 }
                 else
                 {
-                    string st = !loaded ? "확인 중…" : hasBright ? "Windows 밝기와 같아요" : "밝기를 읽지 못했어요";
-                    t.SetInfo(Names.Laptop, "내장 화면", st, hasBright || !loaded ? Theme.TextDim : Theme.Warn, false, true);
+                    // 아랫줄 = 시간대 자동 밝기 상태 (누르면 일정 창) (V_2.11)
+                    Color sc = Theme.TextDim;
+                    string st = !loaded ? "확인 중…" : hasBright ? AutoBrightText(out sc) : "밝기를 읽지 못했어요";
+                    t.SetInfo(Names.Laptop, "내장 화면", st, !loaded ? Theme.TextDim : hasBright ? sc : Theme.Warn, false, true);
                     t.SetLevel(hasBright ? b : -1, hasBright);
                     t.SetSync(loaded && hasBright && SyncTargets().Count > 0);
                 }
@@ -1053,6 +1073,7 @@ namespace SideMonitorSwitch
             if (busy || SceneControl.Running) return;
             var t = Target(key);
             if (t == null) return;
+            NoteManualLevel(key);   // 직접 바꿈 → 이 대상은 다음 시간대까지 자동 밝기 멈춤 (V_2.11)
             v = Math.Max(0, Math.Min(100, v));
             t.Store(v);
             lock (levelLock) t.Pending = v;
