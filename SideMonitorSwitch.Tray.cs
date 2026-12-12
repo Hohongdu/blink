@@ -276,6 +276,7 @@ namespace SideMonitorSwitch
         {
             var menu = new ContextMenuStrip();
             menu.Items.Add("열기", null, delegate { ShowFromTray(); });
+            menu.Items.Add("모니터 설정…", null, delegate { OpenSetup(); });   // 처음 설정 다시 (V_2.12)
             menu.Items.Add("작업 시작  (Ctrl + Copilot)", null, delegate { TrayStartWork(); });
             menu.Items.Add("퇴근 5초 뒤  (Copilot)", null, delegate { BeginLeaveCountdown(); });
             menu.Items.Add(new ToolStripSeparator());
@@ -343,6 +344,7 @@ namespace SideMonitorSwitch
             WaitForSignal(quitEvent, delegate { ExitApp(); });
 
             SetupMini();
+            MaybeAskSetup();   // 처음 실행이면 모니터 설정 (V_2.12)
         }
 
         void WaitForSignal(EventWaitHandle ev, MethodInvoker action)

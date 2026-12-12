@@ -28,8 +28,8 @@ using System.Windows.Forms;
 [assembly: System.Reflection.AssemblyTitle("깜빡이")]
 [assembly: System.Reflection.AssemblyProduct("깜빡이")]
 // 버전은 여기 두 줄만 바꾼다 (창 제목 'V_1.3' 도 여기서 만들어진다). 실행 파일 이름은 늘 깜빡이.exe
-[assembly: System.Reflection.AssemblyFileVersion("2.11.0.0")]
-[assembly: System.Reflection.AssemblyVersion("2.11.0.0")]
+[assembly: System.Reflection.AssemblyFileVersion("2.12.0.0")]
+[assembly: System.Reflection.AssemblyVersion("2.12.0.0")]
 
 namespace SideMonitorSwitch
 {
@@ -93,6 +93,8 @@ namespace SideMonitorSwitch
         public string Device;       // 예: \\.\DISPLAY5
         public string Model;        // 예: ZEUSLAP-HDMI
         public Rectangle Bounds;
+        public string Id;           // EDID 장치 ID, 예: APT1600\5&23CD59&0&UID4352 (처음 설정에서 고른 모니터를 알아보는 데 씀, V_2.12)
+        public bool Primary;        // 주 화면 (노트북)
 
         public int CenterX { get { return Bounds.Left + Bounds.Width / 2; } }
         public string SideName { get { return MonitorControl.SideName(Side); } }
@@ -117,46 +119,75 @@ namespace SideMonitorSwitch
             return "응답 없음";
         }
 
-        // 주 모니터를 기준으로, 가운데 x좌표가 더 왼쪽이면 왼쪽 모니터, 오른쪽이면 오른쪽 모니터.
-        // 한쪽에 여러 대가 있으면 주 모니터에 가장 가까운 것을 고른다.
+        // 왼쪽 · 오른쪽 모니터. 처음 설정을 마쳤으면 저장한 장치 ID 로, 아니면 위치로 고른다 (V_2.12)
         public static Dictionary<int, SideMonitor> FindSideMonitors()
         {
-            var result = new Dictionary<int, SideMonitor>();
-            var others = new List<SideMonitor>();
-            Rectangle primary = Rectangle.Empty;
+            return SidesFrom(EnumMonitors());
+        }
 
+        public static Dictionary<int, SideMonitor> SidesFrom(List<SideMonitor> all)
+        {
+            if (!MonitorSetup.Done) return GuessSides(all);
+            var result = new Dictionary<int, SideMonitor>();
+            string l = MonitorSetup.LeftId, r = MonitorSetup.RightId;
+            foreach (var m in all)
+            {
+                if (m.Primary) continue;
+                if (l.Length > 0 && m.Id == l && !result.ContainsKey(1)) { m.Side = 1; result[1] = m; }
+                else if (r.Length > 0 && m.Id == r && !result.ContainsKey(2)) { m.Side = 2; result[2] = m; }
+            }
+            return result;
+        }
+
+        // 위치로 고르기 (설정 전 · 처음 설정의 기본값):
+        // 주 모니터를 기준으로, 가운데 x좌표가 더 왼쪽이면 왼쪽 모니터, 오른쪽이면 오른쪽 모니터.
+        // 한쪽에 여러 대가 있으면 주 모니터에 가장 가까운 것을 고른다.
+        public static Dictionary<int, SideMonitor> GuessSides(List<SideMonitor> all)
+        {
+            var result = new Dictionary<int, SideMonitor>();
+            SideMonitor primary = null;
+            foreach (var m in all) if (m.Primary) primary = m;
+            if (primary == null) return result;
+            int primaryCenter = primary.CenterX;
+
+            SideMonitor left = null, right = null;
+            foreach (var m in all)
+            {
+                if (m.Primary) continue;
+                if (m.CenterX < primaryCenter) { if (left == null || m.CenterX > left.CenterX) left = m; }
+                else { if (right == null || m.CenterX < right.CenterX) right = m; }
+            }
+            if (left != null) { left.Side = 1; result[1] = left; }
+            if (right != null) { right.Side = 2; result[2] = right; }
+            return result;
+        }
+
+        // 연결된 화면 모두 (주 화면 포함). 주 화면이 아닌 것은 모델명까지 찾는다.
+        public static List<SideMonitor> EnumMonitors()
+        {
+            var list = new List<SideMonitor>();
             Native.MonitorEnumProc proc = delegate (IntPtr hMonitor, IntPtr hdc, ref Native.RECT rect, IntPtr data)
             {
                 var info = new Native.MONITORINFOEX();
                 info.cbSize = Marshal.SizeOf(info);
                 if (!Native.GetMonitorInfo(hMonitor, ref info)) return true;
                 var bounds = Rectangle.FromLTRB(info.Monitor.Left, info.Monitor.Top, info.Monitor.Right, info.Monitor.Bottom);
-                if ((info.Flags & Native.MONITORINFOF_PRIMARY) != 0) primary = bounds;
-                else others.Add(new SideMonitor { HMonitor = hMonitor, Device = info.DeviceName, Bounds = bounds });
+                list.Add(new SideMonitor { HMonitor = hMonitor, Device = info.DeviceName, Bounds = bounds, Primary = (info.Flags & Native.MONITORINFOF_PRIMARY) != 0 });
                 return true;
             };
             Native.EnumDisplayMonitors(IntPtr.Zero, IntPtr.Zero, proc, IntPtr.Zero);
             GC.KeepAlive(proc);
 
-            if (primary == Rectangle.Empty) return result;
-            int primaryCenter = primary.Left + primary.Width / 2;
-
-            SideMonitor left = null, right = null;
-            foreach (var m in others)
+            foreach (var m in list)
             {
-                if (m.CenterX < primaryCenter) { if (left == null || m.CenterX > left.CenterX) left = m; }
-                else { if (right == null || m.CenterX < right.CenterX) right = m; }
+                m.Id = InterfaceId(m.Device) ?? m.Device.ToUpperInvariant();
+                m.Model = m.Primary ? "주 화면" : (LookupModel(m.Device) ?? m.Device.Replace("\\\\.\\", ""));
             }
-            if (left != null) { left.Side = 1; result[1] = left; }
-            if (right != null) { right.Side = 2; result[2] = right; }
-
-            foreach (var m in result.Values)
-                m.Model = LookupModel(m.Device) ?? m.Device.Replace("\\\\.\\", "");
-            return result;
+            return list;
         }
 
-        // \\.\DISPLAYn → EDID 모델명(WmiMonitorID.UserFriendlyName)
-        static string LookupModel(string device)
+        // \\.\DISPLAYn → EDID 장치 ID "APT1600\5&23CD59&0&UID4352" (모델 + 연결 위치). 화면 번호(DISPLAYn)와 달리 배치를 바꿔도 그대로다.
+        public static string InterfaceId(string device)
         {
             try
             {
@@ -166,7 +197,19 @@ namespace SideMonitorSwitch
                 // 예: \\?\DISPLAY#APT1600#5&23cd59&0&UID4352#{guid}
                 string[] parts = dd.DeviceID.Split('#');
                 if (parts.Length < 3) return null;
-                string prefix = ("DISPLAY\\" + parts[1] + "\\" + parts[2]).ToUpperInvariant();
+                return (parts[1] + "\\" + parts[2]).ToUpperInvariant();
+            }
+            catch { return null; }
+        }
+
+        // \\.\DISPLAYn → EDID 모델명(WmiMonitorID.UserFriendlyName)
+        static string LookupModel(string device)
+        {
+            try
+            {
+                string id = InterfaceId(device);
+                if (id == null) return null;
+                string prefix = "DISPLAY\\" + id;
 
                 using (var searcher = new ManagementObjectSearcher("root\\wmi", "SELECT InstanceName, UserFriendlyName FROM WmiMonitorID"))
                 {
@@ -336,6 +379,50 @@ namespace SideMonitorSwitch
             }
             catch { }
             return false;
+        }
+    }
+
+    // 처음 설정에서 고른 모니터 (HKCU\Software\Kkambbagi) (V_2.12)
+    static class MonitorSetup
+    {
+        const string KeyPath = @"Software\Kkambbagi";
+
+        // 처음 설정을 마쳤는지 (마치면 왼쪽/오른쪽을 위치가 아니라 저장한 장치 ID 로 찾는다)
+        public static bool Done
+        {
+            get { return MiniSettings.Get("SetupDone", 0) == 1; }
+            set { MiniSettings.Set("SetupDone", value ? 1 : 0); }
+        }
+
+        // 처음 설정을 한 번 띄웠는지 (나중에 · 닫기를 골라도 다시 자동으로 띄우지 않는다)
+        public static bool Asked
+        {
+            get { return MiniSettings.Get("SetupAsked", 0) == 1; }
+            set { MiniSettings.Set("SetupAsked", value ? 1 : 0); }
+        }
+
+        public static string LeftId { get { return GetStr("MonLeft"); } set { SetStr("MonLeft", value); } }
+        public static string RightId { get { return GetStr("MonRight"); } set { SetStr("MonRight", value); } }
+        // 설정할 때 연결돼 있던 모니터 ID 들 (; 로 구분). 여기 없는 모니터가 나타나면 '새 모니터' 로 알린다
+        public static string Known { get { return GetStr("MonKnown"); } set { SetStr("MonKnown", value); } }
+
+        static string GetStr(string name)
+        {
+            try
+            {
+                using (var k = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(KeyPath))
+                {
+                    string s = k == null ? null : k.GetValue(name) as string;
+                    return s ?? "";
+                }
+            }
+            catch { return ""; }
+        }
+
+        static void SetStr(string name, string value)
+        {
+            try { using (var k = Microsoft.Win32.Registry.CurrentUser.CreateSubKey(KeyPath)) k.SetValue(name, value ?? "", Microsoft.Win32.RegistryValueKind.String); }
+            catch { }
         }
     }
 

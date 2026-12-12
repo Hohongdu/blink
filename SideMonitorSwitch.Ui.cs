@@ -163,6 +163,7 @@ namespace SideMonitorSwitch
         public const string Play = "";
         public const string Speaker = "";
         public const string Clock = "\uE823";   // 시간대 자동 밝기 (V_2.11)
+        public const string Refresh = "\uE72C"; // 다시 확인 (V_2.12)
         public const string Down = "";
     }
 
@@ -1368,7 +1369,8 @@ namespace SideMonitorSwitch
             refreshing = true;
             ThreadPool.QueueUserWorkItem(delegate
             {
-                var found = MonitorControl.FindSideMonitors();
+                var all = MonitorControl.EnumMonitors();
+                var found = MonitorControl.SidesFrom(all);   // 처음 설정을 마쳤으면 고른 모니터, 아니면 위치로 (V_2.12)
                 var pw = new Dictionary<int, int>();
                 var br = new Dictionary<int, int>();
                 foreach (var kv in found)
@@ -1401,6 +1403,7 @@ namespace SideMonitorSwitch
                     }
                     muted = mute;
                     Render();
+                    CheckNewMonitors(all);
                 });
             });
         }

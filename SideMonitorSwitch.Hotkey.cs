@@ -26,12 +26,27 @@ namespace SideMonitorSwitch
         public static readonly string[] HotkeyText = { "Ctrl+Alt+←", "Ctrl+Alt+↓", "Ctrl+Alt+→" };
 
         bool hotkeysWanted;
+
+        // 단축키를 쓸지 (처음 설정에서 고름, 기본 켜짐) (V_2.12)
+        public static bool HotkeysOn
+        {
+            get { return MiniSettings.Get("Hotkeys", 1) == 1; }
+            set { MiniSettings.Set("Hotkeys", value ? 1 : 0); }
+        }
+
+        // 설정이 바뀐 뒤: 켜면 등록, 끄면 해제
+        void ApplyHotkeySetting()
+        {
+            if (HotkeysOn) { hotkeysWanted = true; RegisterHotkeys(); }
+            else { UnregisterHotkeys(); hotkeysWanted = false; }
+        }
         readonly bool[] hotkeyOk = new bool[3];
 
         // SetupTray 에서 부른다 (생성자가 손잡이를 이미 만들었다). 실패한 조합이 있으면 알려 준다.
         void SetupHotkeys()
         {
-            hotkeysWanted = true;
+            hotkeysWanted = HotkeysOn;
+            if (!hotkeysWanted) return;
             RegisterHotkeys();
             var failed = new System.Collections.Generic.List<string>();
             for (int i = 0; i < 3; i++) if (!hotkeyOk[i]) failed.Add(HotkeyText[i]);
