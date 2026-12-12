@@ -259,7 +259,7 @@ namespace SideMonitorSwitch
     partial class MainForm
     {
         NotifyIcon tray;
-        ToolStripMenuItem miAutoStart, miMini;
+        ToolStripMenuItem miAutoStart, miMini, miAutoBright;
         CountdownForm countdown;
         bool startHidden, reallyExit, trayTipShown;
         EventWaitHandle showEvent, quitEvent;
@@ -285,6 +285,9 @@ namespace SideMonitorSwitch
             miMini = new ToolStripMenuItem("미니 위젯");
             miMini.Click += delegate { ToggleMiniFromMenu(); };
             menu.Items.Add(miMini);
+            miAutoBright = new ToolStripMenuItem("시간대 자동 밝기…");
+            miAutoBright.Click += delegate { OpenSchedule(); };
+            menu.Items.Add(miAutoBright);
             miAutoStart = new ToolStripMenuItem("Windows 시작 때 실행") { CheckOnClick = false };
             miAutoStart.Click += delegate
             {
@@ -294,7 +297,7 @@ namespace SideMonitorSwitch
             };
             menu.Items.Add(miAutoStart);
             menu.Items.Add("종료", null, delegate { ExitApp(); });
-            menu.Opening += delegate { miAutoStart.Checked = AutoStart.IsOn; miMini.Checked = MiniOn; };
+            menu.Opening += delegate { miAutoStart.Checked = AutoStart.IsOn; miMini.Checked = MiniOn; miAutoBright.Checked = BrightSchedule.Enabled; };
 
             tray = new NotifyIcon
             {
@@ -312,6 +315,7 @@ namespace SideMonitorSwitch
             // 훅은 이 UI 스레드의 메시지 루프에서 불린다. 생성자가 CreateGraphics 로 손잡이를 이미 만들었으므로 바로 건다.
             if (!CopilotKey.Install()) Balloon("Copilot 키를 연결하지 못했어요. 깜빡이를 다시 켜 주세요.", ToolTipIcon.Warning);
             SetupHotkeys();   // Ctrl+Alt+← · ↓ · → (V_2.6)
+            SetupAutoBright();   // 시간대 자동 밝기 (V_2.11)
             // 최대 절전에서 깨어나면 훅을 다시 건다 (혹시 풀렸을 때를 대비)
             SystemEvents.PowerModeChanged += OnPowerModeChanged;
 
