@@ -148,7 +148,7 @@ namespace SideMonitorSwitch
     class CountdownForm : Form
     {
         readonly Label lblNum, lblTitle, lblHint;
-        readonly Button btnCancel;
+        readonly PillButton btnCancel;
         readonly System.Windows.Forms.Timer tick = new System.Windows.Forms.Timer { Interval = 1000 };
         int left;
         public event Action Expired;
@@ -178,9 +178,7 @@ namespace SideMonitorSwitch
                                    TextAlign = ContentAlignment.MiddleLeft, Bounds = new Rectangle(S(104), S(22), S(262), S(36)), UseMnemonic = false, AutoEllipsis = true };
             lblHint = new Label { Text = "모니터 끄기 · 음소거 · 최대 절전\nEsc 또는 Copilot 키로 취소", Font = new Font(Theme.UiFont, 9.5f), ForeColor = Theme.TextDim, BackColor = Color.Transparent,
                                   TextAlign = ContentAlignment.TopLeft, Bounds = new Rectangle(S(106), S(60), S(262), S(44)), UseMnemonic = false };
-            btnCancel = new Button { Text = "취소", Font = new Font(Theme.UiFont, 10f, FontStyle.Bold), ForeColor = Theme.Text, BackColor = Theme.Bg, FlatStyle = FlatStyle.Flat,
-                                     Bounds = new Rectangle(S(276), S(106), S(90), S(32)), TabStop = false, Cursor = Cursors.Hand };
-            btnCancel.FlatAppearance.BorderColor = Theme.Border;
+            btnCancel = new PillButton("", "취소", Theme.Off) { Bounds = new Rectangle(S(276), S(104), S(90), S(34)) };
             btnCancel.Click += delegate { var c = CancelClicked; if (c != null) c(); };
             Controls.AddRange(new Control[] { lblNum, lblTitle, lblHint, btnCancel });
 

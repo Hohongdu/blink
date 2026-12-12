@@ -54,40 +54,52 @@ namespace SideMonitorSwitch
             Theme.StrokeRound(g, box, 10 * u, Theme.Border, Math.Max(1f, u));
             if (Primary == null) return;
 
-            Rectangle all = Primary.Bounds;
-            foreach (var it in Items) all = Rectangle.Union(all, it.M.Bounds);
-            float pad = 14 * u;
-            float k = Math.Min((Width - 2 * pad) / Math.Max(1, all.Width), (Height - 2 * pad) / Math.Max(1, all.Height));
-            float ox = (Width - all.Width * k) / 2 - all.X * k, oy = (Height - all.Height * k) / 2 - all.Y * k;
-            Func<Rectangle, RectangleF> map = delegate (Rectangle r)
-            {
-                var rf = new RectangleF(ox + r.X * k, oy + r.Y * k, r.Width * k, r.Height * k);
-                rf.Inflate(-2 * u, -2 * u);
-                return rf;
-            };
+            // V_2.13: 실제 좌표를 그대로 그리면 높이 · 틈이 제각각이라(모니터마다 배율이 달라 좌표가 어긋남) 깨져 보인다.
+            //         책상 위처럼 왼쪽 → 오른쪽 한 줄로, 아래를 맞추고, 크기는 해상도 비율대로 그린다.
+            var row = new List<SideMonitor> { Primary };
+            foreach (var it in Items) row.Add(it.M);
+            row.Sort(delegate (SideMonitor a, SideMonitor b) { return a.CenterX.CompareTo(b.CenterX); });
 
-            // 주 화면 (노트북)
-            var pr = map(Primary.Bounds);
-            Theme.FillRound(g, pr, 6 * u, Theme.Surface);
-            Theme.StrokeRound(g, pr, 6 * u, Theme.BorderHover, Math.Max(1f, u));
-            Theme.DrawGlyph(g, Glyph.Laptop, 15 * u, Theme.TextDim, new RectangleF(pr.X, pr.Y + pr.Height / 2 - 22 * u, pr.Width, 22 * u));
-            Theme.DrawText(g, "주 화면", Theme.UiFont, 9.5f * u, FontStyle.Bold, Theme.TextDim, new RectangleF(pr.X, pr.Y + pr.Height / 2, pr.Width, 18 * u), StringAlignment.Center);
+            float pad = 18 * u, gap = 12 * u;
+            float sumW = 0, maxH = 0;
+            foreach (var m in row) { sumW += m.Bounds.Width; maxH = Math.Max(maxH, m.Bounds.Height); }
+            float k = Math.Min((Width - 2 * pad - gap * (row.Count - 1)) / Math.Max(1f, sumW), (Height - 2 * pad) / Math.Max(1f, maxH));
+            float x = (Width - (sumW * k + gap * (row.Count - 1))) / 2, bottom = (Height + maxH * k) / 2;
 
-            foreach (var it in Items)
+            foreach (var m in row)
             {
-                var r = map(it.M.Bounds);
-                Color edge = it.Checking ? Theme.Border : it.Ok ? Theme.On : Theme.Warn;
-                Theme.FillRound(g, r, 6 * u, Theme.Surface);
-                Theme.StrokeRound(g, r, 6 * u, edge, Math.Max(1.5f, 1.5f * u));
-                Theme.DrawText(g, it.Number.ToString(), Theme.NumberFont, 20 * u, FontStyle.Bold, Theme.Text,
-                               new RectangleF(r.X, r.Y + r.Height / 2 - 26 * u, r.Width, 28 * u), StringAlignment.Center);
+                var r = new RectangleF(x, bottom - m.Bounds.Height * k, m.Bounds.Width * k, m.Bounds.Height * k);
+                x += r.Width + gap;
+                // 받침대 (모니터 아래 작은 다리)
+                if (m != Primary)
+                    Theme.FillRound(g, new RectangleF(r.X + r.Width / 2 - 9 * u, r.Bottom - 1, 18 * u, 5 * u), 1.5f * u, Theme.Border);
+                var screen = new RectangleF(r.X, r.Y, r.Width, r.Height - (m != Primary ? 5 * u : 0));
+
+                if (m == Primary)
+                {
+                    Theme.FillRound(g, screen, 7 * u, Theme.Surface);
+                    Theme.StrokeRound(g, screen, 7 * u, Theme.BorderHover, Math.Max(1f, u));
+                    float cy = screen.Y + screen.Height / 2;
+                    Theme.DrawGlyph(g, Glyph.Laptop, 16 * u, Theme.TextDim, new RectangleF(screen.X, cy - 24 * u, screen.Width, 24 * u));
+                    Theme.DrawText(g, "주 화면", Theme.UiFont, 10f * u, FontStyle.Bold, Theme.TextDim, new RectangleF(screen.X, cy + 2 * u, screen.Width, 20 * u), StringAlignment.Center);
+                    continue;
+                }
+
+                MonitorCheck it = null;
+                foreach (var c in Items) if (c.M == m) it = c;
+                Color edge = it.Checking ? Theme.BorderHover : it.Ok ? Theme.On : Theme.Warn;
+                bool unused = ShowRoles && it.Role == 0;
+                Theme.FillRound(g, screen, 7 * u, unused ? Theme.Inset : Theme.Surface);
+                Theme.StrokeRound(g, screen, 7 * u, unused ? Theme.Border : edge, Math.Max(1.5f, 1.6f * u));
+                float my = screen.Y + screen.Height / 2;
+                Theme.DrawText(g, it.Number.ToString(), Theme.NumberFont, 24 * u, FontStyle.Bold, unused ? Theme.TextFaint : Theme.Text,
+                               new RectangleF(screen.X, my - 30 * u, screen.Width, 32 * u), StringAlignment.Center);
                 string sub = ShowRoles ? (it.Role == 1 ? "왼쪽" : it.Role == 2 ? "오른쪽" : "사용 안 함") : it.M.Model;
                 Color subC = ShowRoles ? (it.Role == 0 ? Theme.TextFaint : Theme.Light) : Theme.TextDim;
-                Theme.DrawText(g, sub, Theme.UiFont, 9f * u, FontStyle.Bold, subC, new RectangleF(r.X + 2 * u, r.Y + r.Height / 2 + 2 * u, r.Width - 4 * u, 18 * u), StringAlignment.Center);
+                Theme.DrawText(g, sub, Theme.UiFont, 10f * u, FontStyle.Bold, subC, new RectangleF(screen.X + 4 * u, my + 4 * u, screen.Width - 8 * u, 20 * u), StringAlignment.Center);
             }
         }
     }
-
     // 2단계: 각 화면 가운데에 띄우는 큰 번호 (Windows '식별' 처럼). 누르거나 포커스를 가져가지 않는다.
     class IdentifyForm : Form
     {
@@ -154,7 +166,7 @@ namespace SideMonitorSwitch
         readonly PillButton btnBack, btnNext, btnLater, btnRecheck;
         readonly LayoutMap map1, map2;
         readonly Label lblGuide1, lblWarn2, lblChosen;
-        readonly CheckBox chkAgree, chkAuto, chkHot;
+        readonly DarkCheck chkAgree, chkAuto, chkHot;
         readonly List<Control> rows1 = new List<Control>(), rows2 = new List<Control>();
         readonly List<IdentifyForm> overlays = new List<IdentifyForm>();
 
@@ -186,7 +198,7 @@ namespace SideMonitorSwitch
             // ---- 1 모니터 확인 ----
             var p1 = pages[0];
             AddLabel(p1, "연결된 화면이에요. 모니터마다 제어할 수 있는지 확인할게요.\n상태를 읽기만 하고, 아무것도 바꾸지 않아요.", 9.5f, FontStyle.Regular, Theme.TextDim, 22, 0, 396, 42);
-            btnRecheck = new PillButton(Glyph.Refresh, "다시 확인", Theme.Power) { Bounds = R(424, 4, 114, 34) };
+            btnRecheck = new PillButton(Glyph.Refresh, "다시 확인", Theme.Power) { Bounds = R(420, 4, 118, 36) };
             btnRecheck.Click += delegate { StartCheck(); };
             p1.Controls.Add(btnRecheck);
             map1 = new LayoutMap(scale) { Bounds = R(22, 48, 516, 150) };
@@ -198,7 +210,7 @@ namespace SideMonitorSwitch
             AddLabel(p2, "각 화면 가운데에 큰 번호를 띄웠어요. 번호를 보고 모니터마다 자리를 골라 주세요.\n꺼져 있는(대기) 모니터에는 번호가 보이지 않아요.", 9.5f, FontStyle.Regular, Theme.TextDim, 22, 0, 516, 42);
             map2 = new LayoutMap(scale) { Bounds = R(22, 48, 516, 150), ShowRoles = true };
             p2.Controls.Add(map2);
-            lblWarn2 = AddLabel(p2, "", 9.5f, FontStyle.Bold, Theme.Warn, 22, 318, 516, 30);
+            lblWarn2 = AddLabel(p2, "", 9.5f, FontStyle.Bold, Theme.Warn, 22, 330, 516, 26);
 
             // ---- 3 동의 ----
             var p3 = pages[2];
@@ -212,17 +224,17 @@ namespace SideMonitorSwitch
                 9.5f, FontStyle.Regular, Theme.TextDim, 22, 30, 516, 112);
             lblChosen = AddLabel(p3, "", 10f, FontStyle.Bold, Theme.Light, 22, 150, 516, 26);
             chkAgree = AddCheck(p3, "위 내용에 동의하고 모니터를 연결할게요", false, 22, 190);
-            chkAgree.Font = new Font(Theme.UiFont, 10.5f, FontStyle.Bold);
+            chkAgree.Font = new Font(Theme.UiFont, 11f, FontStyle.Bold);
             chkAgree.CheckedChanged += delegate { UpdateButtons(); };
             chkAuto = AddCheck(p3, "Windows 시작 때 알림 영역에서 실행", AutoStart.IsOn, 22, 232);
             chkHot = AddCheck(p3, "단축키 Ctrl+Alt+← 왼쪽 · ↓ 음소거 · → 오른쪽 쓰기", MainForm.HotkeysOn, 22, 266);
 
             // ---- 아래 단추 ----
-            btnLater = new PillButton("", "나중에", Theme.TextDim) { Bounds = R(22, 450, 96, 38) };
+            btnLater = new PillButton("", "나중에", Theme.TextDim, ButtonKind.Quiet) { Bounds = R(16, 450, 96, 38) };
             btnLater.Click += delegate { DialogResult = DialogResult.Cancel; Close(); };
             btnBack = new PillButton("", "이전", Theme.TextDim) { Bounds = R(338, 450, 96, 38) };
             btnBack.Click += delegate { GoTo(page - 1); };
-            btnNext = new PillButton("", "다음", Theme.On) { Bounds = R(442, 450, 96, 38) };
+            btnNext = new PillButton("", "다음", Theme.On, ButtonKind.Primary) { Bounds = R(442, 450, 96, 38) };
             btnNext.Click += delegate { Next(); };
             Controls.Add(btnLater); Controls.Add(btnBack); Controls.Add(btnNext);
 
@@ -252,15 +264,9 @@ namespace SideMonitorSwitch
             return l;
         }
 
-        CheckBox AddCheck(Control parent, string text, bool on, int x, int y)
+        DarkCheck AddCheck(Control parent, string text, bool on, int x, int y)
         {
-            var c = new CheckBox
-            {
-                Text = text, Checked = on, Bounds = R(x, y, 516, 28), FlatStyle = FlatStyle.Flat,
-                ForeColor = Theme.Text, BackColor = Theme.Bg, UseMnemonic = false
-            };
-            c.FlatAppearance.BorderColor = Theme.BorderHover;
-            c.FlatAppearance.CheckedBackColor = Theme.Mix(Theme.Bg, Theme.On, 0.35f);
+            var c = new DarkCheck(text, on, Theme.On) { Bounds = R(x, y, 516, 32), Font = new Font(Theme.UiFont, 10.5f) };
             parent.Controls.Add(c);
             return c;
         }
@@ -334,14 +340,12 @@ namespace SideMonitorSwitch
                 st.Tag = it;
                 rows1.Add(st);
 
-                rows2.Add(AddLabel(pages[1], it.Circled + "  " + it.M.Model, 10.5f, FontStyle.Bold, Theme.Text, 22, 210 + i * 36, 270, 30));
-                var cb = new ComboBox
+                rows2.Add(AddLabel(pages[1], it.Circled + "  " + it.M.Model, 10.5f, FontStyle.Bold, Theme.Text, 22, 210 + i * 42, 236, 34));
+                // V_2.13: 흰 콤보 상자 대신 [왼쪽 | 오른쪽 | 사용 안 함] 선택 막대
+                var cb = new Segmented(new[] { "왼쪽", "오른쪽", "사용 안 함" }, it.Role == 1 ? 0 : it.Role == 2 ? 1 : 2, Theme.Light)
                 {
-                    DropDownStyle = ComboBoxStyle.DropDownList, FlatStyle = FlatStyle.Flat, BackColor = Theme.Inset, ForeColor = Theme.Text,
-                    Font = new Font(Theme.UiFont, 10.5f), Bounds = R(300, 210 + i * 36, 238, 30)
+                    Bounds = R(262, 210 + i * 42, 276, 34)
                 };
-                cb.Items.AddRange(new object[] { MonitorCheck.RoleText(1), MonitorCheck.RoleText(2), MonitorCheck.RoleText(0) });
-                cb.SelectedIndex = it.Role == 1 ? 0 : it.Role == 2 ? 1 : 2;
                 var item = it;
                 cb.SelectedIndexChanged += delegate
                 {

@@ -417,8 +417,7 @@ namespace SideMonitorSwitch
             Theme.FillRound(g, r, 8 * u, hotS ? Theme.SurfacePressed : Theme.Inset);
             Theme.StrokeRound(g, r, 8 * u, hotS ? accent : Theme.Border, Math.Max(1f, u));
             Color c = can ? (hotS ? accent : Theme.Text) : Theme.TextFaint;
-            Theme.DrawGlyph(g, Glyph.Bright, 11 * u, can ? accent : Theme.TextFaint, new RectangleF(r.X + 4 * u, r.Y, 20 * u, r.Height));
-            Theme.DrawText(g, "밝기 통일", Theme.UiFont, 11f * u, FontStyle.Bold, c, new RectangleF(r.X + 23 * u, r.Y, r.Width - 25 * u, r.Height), StringAlignment.Near);
+            Draw.Label(g, Glyph.Bright, 11 * u, can ? accent : Theme.TextFaint, "밝기 통일", 11f * u, FontStyle.Bold, c, r);   // 아이콘 + 글자를 가운데로 (V_2.13)
         }
 
         void PaintSlider(Graphics g, float u)
@@ -525,50 +524,7 @@ namespace SideMonitorSwitch
         }
     }
 
-    // 윗줄 단추: 아이콘 + 글자 (글자가 없으면 아이콘만)
-    class PillButton : Control
-    {
-        readonly string glyph;
-        readonly Color accent;
-        bool hot, pressed;
-
-        public PillButton(string glyph, string text, Color accent)
-        {
-            this.glyph = glyph; Text = text; this.accent = accent;
-            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer |
-                     ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
-            SetStyle(ControlStyles.Selectable, false);
-            Cursor = Cursors.Hand;
-        }
-
-        protected override void OnMouseEnter(EventArgs e) { hot = true; Invalidate(); base.OnMouseEnter(e); }
-        protected override void OnMouseLeave(EventArgs e) { hot = false; pressed = false; Invalidate(); base.OnMouseLeave(e); }
-        protected override void OnMouseDown(MouseEventArgs e) { pressed = true; Invalidate(); base.OnMouseDown(e); }
-        protected override void OnMouseUp(MouseEventArgs e) { pressed = false; Invalidate(); base.OnMouseUp(e); }
-        protected override void OnEnabledChanged(EventArgs e) { Cursor = Enabled ? Cursors.Hand : Cursors.Default; Invalidate(); base.OnEnabledChanged(e); }
-
-        protected override void OnPaint(PaintEventArgs e)
-        {
-            var g = e.Graphics;
-            Theme.Prepare(g);
-            g.Clear(Parent != null ? Parent.BackColor : Theme.Bg);
-            float H = Height, u = H / 38f;
-            bool live = Enabled, h = hot && live;
-            var box = new RectangleF(u, u, Width - 2 * u, H - 2 * u);
-            Theme.FillRound(g, box, 10 * u, !live ? Theme.Surface : pressed ? Theme.SurfacePressed : h ? Theme.Mix(Theme.Surface, accent, 0.12f) : Theme.Surface);
-            Theme.StrokeRound(g, box, 10 * u, h ? accent : Theme.Border, Math.Max(1f, u));
-
-            Color ic = live ? accent : Theme.TextFaint;
-            if (string.IsNullOrEmpty(Text)) { Theme.DrawGlyph(g, glyph, 16 * u, ic, box); return; }
-            float gw = 16 * u, gap = 7 * u;
-            float tw = Theme.TextWidth(g, Text, Theme.UiFont, 13 * u, FontStyle.Bold);
-            float x = (Width - (gw + gap + tw)) / 2;
-            Theme.DrawGlyph(g, glyph, 14 * u, ic, new RectangleF(x, 0, gw, H));
-            // 잴 때(GenericTypographic)보다 그릴 때 앞뒤 여백이 더 붙으므로 오른쪽 끝까지 자리를 준다
-            Theme.DrawText(g, Text, Theme.UiFont, 13 * u, FontStyle.Bold, live ? Theme.Text : Theme.TextFaint,
-                           new RectangleF(x + gw + gap - 3 * u, 0, box.Right - (x + gw + gap - 3 * u), H), StringAlignment.Near);
-        }
-    }
+    // 단추(PillButton)는 SideMonitorSwitch.Controls.cs (V_2.13)
 
     // 어두운 메뉴 (출력 장치 · 트레이)
     class DarkMenuRenderer : ToolStripProfessionalRenderer
@@ -665,6 +621,7 @@ namespace SideMonitorSwitch
             btnHibernate = AddPill(Glyph.Power, "", Theme.Power, 620 - 22 - 42, 22, 42, 38, delegate { Hibernate(); });
             btnLeave = AddPill(Glyph.Moon, "퇴근", Theme.Off, 456, 22, 92, 38, delegate { BeginLeaveCountdown(); });
             btnStart = AddPill(Glyph.Play, "작업 시작", Theme.On, 332, 22, 116, 38, delegate { TrayStartWork(true); });
+            btnStart.Kind = ButtonKind.Primary;   // 가장 자주 쓰는 단추는 색을 채운다 (V_2.13)
             tips.SetToolTip(btnHibernate, "최대 절전 모드 (바로)");
             tips.SetToolTip(btnLeave, "5초 뒤 퇴근: 설정 저장 · 모니터 끄기 · 음소거 · 최대 절전  (Copilot 키)");
             tips.SetToolTip(btnStart, "퇴근 때 설정으로 되돌리기  (Ctrl + Copilot 키)");

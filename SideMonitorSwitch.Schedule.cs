@@ -112,8 +112,8 @@ namespace SideMonitorSwitch
     class BrightScheduleForm : Form
     {
         readonly float scale;
-        readonly CheckBox chkOn, chkMon;
-        readonly NumericUpDown[] hours = new NumericUpDown[3], minutes = new NumericUpDown[3], levels = new NumericUpDown[3];
+        readonly DarkCheck chkOn, chkMon;
+        readonly Stepper[] times = new Stepper[3], levels = new Stepper[3];
         readonly BrightSlot[] slots;
 
         public BrightScheduleForm(float scale)
@@ -130,33 +130,33 @@ namespace SideMonitorSwitch
             BackColor = Theme.Bg;
             ForeColor = Theme.Text;
             Font = new Font(Theme.UiFont, 10f);
-            ClientSize = new Size(S(380), S(352));
+            ClientSize = new Size(S(420), S(392));
             KeyPreview = true;
 
-            AddLabel("시간대에 따라 밝기 자동 조절", 13f, FontStyle.Bold, Theme.Text, 22, 16, 340, 30);
-            chkOn = AddCheck("켜기", BrightSchedule.Enabled, 22, 54, 340);
+            AddLabel("시간대에 따라 밝기 자동 조절", 13f, FontStyle.Bold, Theme.Text, 22, 16, 376, 30);
+            chkOn = AddCheck("켜기", BrightSchedule.Enabled, 22, 54, 376);
 
-            AddLabel("시작", 9f, FontStyle.Regular, Theme.TextDim, 82, 92, 120, 18);
-            AddLabel("밝기", 9f, FontStyle.Regular, Theme.TextDim, 256, 92, 60, 18);
+            // V_2.13: 시 · 분 숫자 상자 두 개 대신 시각 조절기 하나(10분 단위, 23:50 다음은 00:00), 밝기도 − 값 + 조절기
+            AddLabel("시작 시각", 9f, FontStyle.Regular, Theme.TextDim, 92, 92, 140, 18);
+            AddLabel("밝기", 9f, FontStyle.Regular, Theme.TextDim, 284, 92, 114, 18);
             for (int i = 0; i < 3; i++)
             {
-                int y = 112 + i * 40;
-                AddLabel(slots[i].Name, 11f, FontStyle.Bold, Theme.Light, 22, y, 56, 30);
-                hours[i] = AddNumber(slots[i].Minute / 60, 0, 23, 1, 82, y, 58);
-                AddLabel(":", 11f, FontStyle.Bold, Theme.TextDim, 142, y, 12, 30);
-                minutes[i] = AddNumber(slots[i].Minute % 60, 0, 59, 5, 156, y, 58);
-                AddLabel("부터", 10f, FontStyle.Regular, Theme.TextDim, 218, y, 36, 30);
-                levels[i] = AddNumber(slots[i].Level, 0, 100, 5, 256, y, 66);
-                AddLabel("%", 10f, FontStyle.Regular, Theme.TextDim, 326, y, 24, 30);
+                int y = 114 + i * 44;
+                AddLabel(slots[i].Name, 11f, FontStyle.Bold, Theme.Light, 22, y, 64, 34);
+                times[i] = new Stepper(slots[i].Minute, 0, 23 * 60 + 50, 10, true, BrightSchedule.TimeText, Theme.Light) { Bounds = R(92, y, 144, 34) };
+                Controls.Add(times[i]);
+                AddLabel("부터", 10f, FontStyle.Regular, Theme.TextDim, 242, y, 36, 34);
+                levels[i] = new Stepper(slots[i].Level, 0, 100, 5, false, v => v + "%", Theme.Light) { Bounds = R(284, y, 114, 34) };
+                Controls.Add(levels[i]);
             }
 
-            chkMon = AddCheck("모니터도 같은 밝기로 (켜져 있을 때)", BrightSchedule.Monitors, 22, 236, 340);
+            chkMon = AddCheck("모니터도 같은 밝기로 (켜져 있을 때)", BrightSchedule.Monitors, 22, 252, 376);
             AddLabel("시간대가 바뀌면 30분에 걸쳐 천천히 바뀌어요.\n깜빡이에서 밝기를 직접 바꾸면 다음 시간대까지 그대로 둬요.",
-                     9f, FontStyle.Regular, Theme.TextDim, 22, 266, 340, 40);
+                     9f, FontStyle.Regular, Theme.TextDim, 22, 284, 376, 40);
 
-            var cancel = new PillButton("", "취소", Theme.TextDim) { Bounds = R(184, 306, 86, 36) };
+            var cancel = new PillButton("", "취소", Theme.TextDim) { Bounds = R(218, 338, 86, 38) };
             cancel.Click += delegate { DialogResult = DialogResult.Cancel; Close(); };
-            var save = new PillButton(Glyph.Clock, "저장", Theme.On) { Bounds = R(278, 306, 86, 36) };
+            var save = new PillButton(Glyph.Clock, "저장", Theme.On, ButtonKind.Primary) { Bounds = R(312, 338, 86, 38) };
             save.Click += delegate { SaveAndClose(); };
             Controls.Add(cancel);
             Controls.Add(save);
@@ -176,37 +176,19 @@ namespace SideMonitorSwitch
             return l;
         }
 
-        CheckBox AddCheck(string text, bool on, int x, int y, int w)
+        DarkCheck AddCheck(string text, bool on, int x, int y, int w)
         {
-            var c = new CheckBox
-            {
-                Text = text, Checked = on, Bounds = R(x, y, w, 28), FlatStyle = FlatStyle.Flat,
-                ForeColor = Theme.Text, BackColor = Theme.Bg, UseMnemonic = false
-            };
-            c.FlatAppearance.BorderColor = Theme.BorderHover;
-            c.FlatAppearance.CheckedBackColor = Theme.Mix(Theme.Bg, Theme.On, 0.35f);
+            var c = new DarkCheck(text, on, Theme.On) { Bounds = R(x, y, w, 30), Font = new Font(Theme.UiFont, 10.5f) };
             Controls.Add(c);
             return c;
-        }
-
-        NumericUpDown AddNumber(int value, int min, int max, int step, int x, int y, int w)
-        {
-            var n = new NumericUpDown
-            {
-                Minimum = min, Maximum = max, Increment = step, Value = Math.Max(min, Math.Min(max, value)),
-                Bounds = R(x, y, w, 30), BackColor = Theme.Inset, ForeColor = Theme.Text, BorderStyle = BorderStyle.FixedSingle,
-                Font = new Font(Theme.NumberFont, 12f), TextAlign = HorizontalAlignment.Center
-            };
-            Controls.Add(n);
-            return n;
         }
 
         void SaveAndClose()
         {
             for (int i = 0; i < 3; i++)
             {
-                slots[i].Minute = (int)hours[i].Value * 60 + (int)minutes[i].Value;
-                slots[i].Level = (int)levels[i].Value;
+                slots[i].Minute = times[i].Value;
+                slots[i].Level = levels[i].Value;
             }
             BrightSchedule.Save(slots);
             BrightSchedule.Enabled = chkOn.Checked;
