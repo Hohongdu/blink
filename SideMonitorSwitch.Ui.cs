@@ -44,6 +44,9 @@ namespace SideMonitorSwitch
 
         public static bool IsDark { get; private set; }
 
+        // 다시 칠한 뒤: 창 밖에 담아 둔 색(위젯 줄 상태 등)을 다시 만들라는 신호 (V_2.17)
+        public static event Action Changed;
+
         static Theme() { Use(WantDark()); }
 
         // 0 = Windows 설정 따라가기 (기본), 1 = 밝게, 2 = 어둡게
@@ -101,6 +104,7 @@ namespace SideMonitorSwitch
                 if (f.IsHandleCreated) TitleBar(f.Handle);
                 f.Invalidate(true);
             }
+            var h = Changed; if (h != null) h();
         }
 
         static void Recolor(Control c, Dictionary<int, Color> map)
@@ -269,7 +273,9 @@ namespace SideMonitorSwitch
     class LevelTarget
     {
         public string Title;           // "왼쪽 모니터 밝기"
-        public Color Accent;
+        public bool Sound;             // 음량이면 true
+        // 강조색은 저장하지 않고 쓸 때마다 Theme 에서 읽는다: 화면 모양을 바꾼 뒤에도 옛 색이 남지 않게 (V_2.17, Codex 리뷰 #17)
+        public Color Accent { get { return Sound ? Theme.Sound : Theme.Light; } }
         public Func<int> Read;         // 백그라운드에서 호출
         public Func<int, bool> Write;  // 백그라운드에서 호출
         public Action<int> Store;      // 새 값을 화면 쪽 기록에 반영 (UI 스레드)
@@ -1046,7 +1052,7 @@ namespace SideMonitorSwitch
             {
                 t = new LevelTarget
                 {
-                    Title = "음량", Accent = Theme.Sound, Read = AudioControl.GetVolume,
+                    Title = "음량", Sound = true, Read = AudioControl.GetVolume,
                     // 음량을 바꾸면 음소거도 푼다 (Windows 음량 키와 같은 동작)
                     Write = delegate (int v) { bool ok = AudioControl.SetVolume(v); AudioControl.SetMute(false); return ok; },
                     Store = delegate (int v) { volume = v; muted = false; }
@@ -1057,7 +1063,7 @@ namespace SideMonitorSwitch
             {
                 t = new LevelTarget
                 {
-                    Title = Names.Laptop + " 밝기", Accent = Theme.Light,
+                    Title = Names.Laptop + " 밝기",
                     Read = MonitorControl.ReadLaptopBrightness, Write = MonitorControl.SetLaptopBrightness,
                     Store = delegate (int v) { brights[3] = v; }
                 };
@@ -1069,7 +1075,7 @@ namespace SideMonitorSwitch
                 int n = key;
                 t = new LevelTarget
                 {
-                    Title = Names.Monitor(n) + " 밝기", Accent = Theme.Light,
+                    Title = Names.Monitor(n) + " 밝기",
                     Read = delegate { int max; return MonitorControl.ReadBrightness(m, out max); },
                     Write = delegate (int v) { return MonitorControl.SetBrightness(m, v); },
                     Store = delegate (int v) { brights[n] = v; }
