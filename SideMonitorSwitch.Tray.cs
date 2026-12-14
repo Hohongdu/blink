@@ -339,6 +339,7 @@ namespace SideMonitorSwitch
             SystemEvents.PowerModeChanged += OnPowerModeChanged;
             // Windows 의 밝게 · 어둡게 설정이 바뀌면 따라간다 (V_2.16, "Windows 설정 따라가기" 일 때만 실제로 바뀐다)
             SystemEvents.UserPreferenceChanged += OnUserPreferenceChanged;
+            Theme.Changed += OnThemeChanged;
 
             FormClosing += delegate (object s, FormClosingEventArgs e)
             {
@@ -354,6 +355,7 @@ namespace SideMonitorSwitch
             {
                 SystemEvents.PowerModeChanged -= OnPowerModeChanged;
                 SystemEvents.UserPreferenceChanged -= OnUserPreferenceChanged;
+                Theme.Changed -= OnThemeChanged;
                 CopilotKey.Uninstall();
                 if (countdown != null) { countdown.Close(); countdown = null; }
                 tray.Visible = false;
@@ -386,6 +388,13 @@ namespace SideMonitorSwitch
         void OnUserPreferenceChanged(object sender, UserPreferenceChangedEventArgs e)
         {
             if (e.Category == UserPreferenceCategory.General) OnUi(delegate { Theme.Restyle(); });
+        }
+
+        // 화면 모양이 바뀌면 타일 상태 글자색 · 위젯 줄을 새 색으로 다시 만든다 (V_2.17)
+        void OnThemeChanged()
+        {
+            Render();
+            UpdateMinis();
         }
 
         void OnPowerModeChanged(object sender, PowerModeChangedEventArgs e)

@@ -160,6 +160,8 @@ namespace SideMonitorSwitch
         SideMonitor primary;
         List<MonitorCheck> items = new List<MonitorCheck>();
         bool enumerating;
+        bool listed;   // 모니터 목록을 다 읽었는지: 그 전에는 넘어가거나 저장하지 않는다 (V_2.17, Codex 리뷰 #13)
+        Panel rowsBox1, rowsBox2;   // 모니터 줄 칸: 네 대 이상이면 스크롤 (V_2.17, Codex 리뷰 #13)
 
         readonly Label[] steps = new Label[3];
         readonly Panel[] pages = new Panel[3];
@@ -203,6 +205,8 @@ namespace SideMonitorSwitch
             p1.Controls.Add(btnRecheck);
             map1 = new LayoutMap(scale) { Bounds = R(22, 48, 516, 150) };
             p1.Controls.Add(map1);
+            rowsBox1 = new Panel { Bounds = R(0, 206, 560, 92), BackColor = Theme.Bg, AutoScroll = true };
+            p1.Controls.Add(rowsBox1);
             lblGuide1 = AddLabel(p1, "", 9.5f, FontStyle.Regular, Theme.Warn, 22, 300, 516, 52);
 
             // ---- 2 위치 정하기 ----
@@ -210,6 +214,8 @@ namespace SideMonitorSwitch
             AddLabel(p2, "각 화면 가운데에 큰 번호를 띄웠어요. 번호를 보고 모니터마다 자리를 골라 주세요.\n꺼져 있는(대기) 모니터에는 번호가 보이지 않아요.", 9.5f, FontStyle.Regular, Theme.TextDim, 22, 0, 516, 42);
             map2 = new LayoutMap(scale) { Bounds = R(22, 48, 516, 150), ShowRoles = true };
             p2.Controls.Add(map2);
+            rowsBox2 = new Panel { Bounds = R(0, 208, 560, 122), BackColor = Theme.Bg, AutoScroll = true };
+            p2.Controls.Add(rowsBox2);
             lblWarn2 = AddLabel(p2, "", 9.5f, FontStyle.Bold, Theme.Warn, 22, 330, 516, 26);
 
             // ---- 3 동의 ----
@@ -277,6 +283,8 @@ namespace SideMonitorSwitch
         {
             if (enumerating) return;
             enumerating = true;
+            listed = false;
+            UpdateButtons();   // 찾는 동안 바로 "다음" 을 막는다
             btnRecheck.Enabled = false;
             lblGuide1.Text = "모니터를 찾는 중…";
             lblGuide1.ForeColor = Theme.TextDim;
@@ -319,6 +327,7 @@ namespace SideMonitorSwitch
             }
             map1.Primary = map2.Primary = primary;
             map1.Items = map2.Items = items;
+            listed = true;
             BuildRows();
             RefreshPage1();
             if (page == 1) ShowOverlays();
@@ -326,25 +335,28 @@ namespace SideMonitorSwitch
 
         void BuildRows()
         {
-            foreach (var c in rows1) { pages[0].Controls.Remove(c); c.Dispose(); }
-            foreach (var c in rows2) { pages[1].Controls.Remove(c); c.Dispose(); }
+            foreach (var c in rows1) { rowsBox1.Controls.Remove(c); c.Dispose(); }
+            foreach (var c in rows2) { rowsBox2.Controls.Remove(c); c.Dispose(); }
             rows1.Clear(); rows2.Clear();
+            rowsBox1.AutoScrollPosition = rowsBox2.AutoScrollPosition = Point.Empty;
 
-            int shown = Math.Min(items.Count, 3);   // 표에는 세 대까지 (배치도에는 모두)
-            for (int i = 0; i < shown; i++)
+            // V_2.17: 세 대까지만 보이던 것을 모두 보이게 (네 대부터는 칸 안에서 스크롤). 자리를 정하는 모든 모니터를 고칠 수 있어야 한다
+            bool scroll = items.Count > 3;
+            int wEnd = scroll ? 520 : 538;   // 스크롤 막대 자리
+            for (int i = 0; i < items.Count; i++)
             {
                 var it = items[i];
                 string size = it.M.Bounds.Width + "×" + it.M.Bounds.Height;
-                rows1.Add(AddLabel(pages[0], it.Circled + "  " + it.M.Model + "   " + size, 10f, FontStyle.Bold, Theme.Text, 22, 206 + i * 30, 262, 28));
-                var st = AddLabel(pages[0], "", 10f, FontStyle.Bold, Theme.TextDim, 290, 206 + i * 30, 248, 28);
+                rows1.Add(AddLabel(rowsBox1, it.Circled + "  " + it.M.Model + "   " + size, 10f, FontStyle.Bold, Theme.Text, 22, i * 30, 262, 28));
+                var st = AddLabel(rowsBox1, "", 10f, FontStyle.Bold, Theme.TextDim, 290, i * 30, wEnd - 290, 28);
                 st.Tag = it;
                 rows1.Add(st);
 
-                rows2.Add(AddLabel(pages[1], it.Circled + "  " + it.M.Model, 10.5f, FontStyle.Bold, Theme.Text, 22, 210 + i * 42, 236, 34));
+                rows2.Add(AddLabel(rowsBox2, it.Circled + "  " + it.M.Model, 10.5f, FontStyle.Bold, Theme.Text, 22, 2 + i * 42, 236, 34));
                 // V_2.13: 흰 콤보 상자 대신 [왼쪽 | 오른쪽 | 사용 안 함] 선택 막대
                 var cb = new Segmented(new[] { "왼쪽", "오른쪽", "사용 안 함" }, it.Role == 1 ? 0 : it.Role == 2 ? 1 : 2, Theme.Light)
                 {
-                    Bounds = R(262, 210 + i * 42, 276, 34)
+                    Bounds = R(262, 2 + i * 42, wEnd - 262, 34)
                 };
                 var item = it;
                 cb.SelectedIndexChanged += delegate
@@ -354,7 +366,7 @@ namespace SideMonitorSwitch
                     UpdateOverlayRoles();
                     UpdateButtons();
                 };
-                pages[1].Controls.Add(cb);
+                rowsBox2.Controls.Add(cb);
                 rows2.Add(cb);
             }
         }
@@ -467,13 +479,13 @@ namespace SideMonitorSwitch
                 btnNext.Enabled = problem == null || problem.StartsWith("모니터를 하나도");
             }
             else if (page == 2) btnNext.Enabled = chkAgree.Checked;
-            else btnNext.Enabled = !enumerating || items.Count > 0;
+            else btnNext.Enabled = listed;
             btnNext.Invalidate();
         }
 
         void Next()
         {
-            if (!btnNext.Enabled) return;
+            if (!btnNext.Enabled || !listed) return;
             if (page < 2) { GoTo(page + 1); return; }
             Save();
         }

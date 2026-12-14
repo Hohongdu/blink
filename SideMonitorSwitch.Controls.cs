@@ -338,7 +338,8 @@ namespace SideMonitorSwitch
         public Stepper(int value, int min, int max, int step, bool wrap, Func<int, string> format, Color accent)
         {
             this.min = min; this.max = max; this.step = step; this.wrap = wrap; this.format = format; this.accent = accent;
-            this.value = Math.Max(min, Math.Min(max, value));
+            // 돌아가는 조절기(시각)는 마지막 단계와 한 바퀴 사이 값(예: 23:55)도 그대로 둔다. 누르면 그때 단계에 맞춘다 (V_2.17, Codex 리뷰 #14)
+            this.value = wrap && value >= min && value < max + step ? value : Math.Max(min, Math.Min(max, value));
             SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint |
                      ControlStyles.ResizeRedraw | ControlStyles.Selectable, true);
             TabStop = true;
