@@ -25,27 +25,105 @@ namespace SideMonitorSwitch
             return "깜빡이 V_" + v.Major + (v.Minor > 0 ? "." + v.Minor : "");
         }
 
-        public static readonly Color Bg = Color.FromArgb(17, 19, 24);
-        public static readonly Color Surface = Color.FromArgb(29, 32, 40);
-        public static readonly Color SurfaceHover = Color.FromArgb(36, 40, 50);
-        public static readonly Color SurfacePressed = Color.FromArgb(25, 28, 35);
-        public static readonly Color Inset = Color.FromArgb(22, 25, 31);          // 타일 안의 작은 칸 (번호 · 출력 장치)
-        public static readonly Color Border = Color.FromArgb(46, 51, 62);
-        public static readonly Color BorderHover = Color.FromArgb(70, 77, 92);
-        public static readonly Color Divider = Color.FromArgb(37, 41, 50);
-        public static readonly Color Track = Color.FromArgb(52, 57, 69);
-        public static readonly Color Text = Color.FromArgb(240, 242, 246);
-        public static readonly Color TextDim = Color.FromArgb(168, 175, 188);   // 보조 글자: 배경 대비 약 9:1
-        public static readonly Color TextFaint = Color.FromArgb(112, 119, 132); // 비활성 글자: 약 4.5:1
-        public static readonly Color On = Color.FromArgb(82, 204, 145);
-        public static readonly Color Off = Color.FromArgb(244, 112, 112);
-        public static readonly Color Idle = Color.FromArgb(128, 134, 146);      // 꺼짐(대기) 상태 점
-        public static readonly Color Warn = Color.FromArgb(240, 184, 86);
+        // ---------------- 화면 모양: 어둡게 · 밝게 (V_2.16) ----------------
+        // 색은 아래 두 팔레트 중 하나로 채워진다. 순서는 Keys 와 같다.
+        //   Bg 창 바탕 · Surface 타일 · Inset 타일 안 칸 · Text 글자(Dim 보조 약 7:1, Faint 비활성 약 4.5:1)
+        //   On 켜짐 · Off 끄기 · Idle 대기 · Warn 응답 없음 · Power/Light/Sound 기능별 강조색
+        // 밝은 화면의 강조색은 흰 바탕에서 글자로 읽히도록 어두운 쪽으로 옮겼다.
+#pragma warning disable 0649   // 아래 색은 Use() 가 이름으로 채운다
+        public static Color Bg, Surface, SurfaceHover, SurfacePressed, Inset, Border, BorderHover, Divider, Track,
+            Text, TextDim, TextFaint, On, Off, Idle, Warn, Power, Light, Sound;
+#pragma warning restore 0649
 
-        // 기능별 강조색
-        public static readonly Color Power = Color.FromArgb(122, 162, 247);
-        public static readonly Color Light = Color.FromArgb(246, 210, 120);
-        public static readonly Color Sound = Color.FromArgb(182, 152, 248);
+        static readonly string[] Keys = { "Bg", "Surface", "SurfaceHover", "SurfacePressed", "Inset", "Border", "BorderHover", "Divider", "Track",
+            "Text", "TextDim", "TextFaint", "On", "Off", "Idle", "Warn", "Power", "Light", "Sound" };
+        static readonly int[] DarkRgb = { 0x111318, 0x1D2028, 0x242832, 0x191C23, 0x16191F, 0x2E333E, 0x464D5C, 0x252932, 0x343945,
+            0xF0F2F6, 0xA8AFBC, 0x707784, 0x52CC91, 0xF47070, 0x808692, 0xF0B856, 0x7AA2F7, 0xF6D278, 0xB698F8 };
+        static readonly int[] LightRgb = { 0xF3F4F7, 0xFFFFFF, 0xF5F6F9, 0xEBEDF1, 0xF0F2F5, 0xD9DDE4, 0xB4BAC6, 0xE3E6EB, 0xD5D9E1,
+            0x1A1D24, 0x545B68, 0x737987, 0x118757, 0xC83C3C, 0x7E8494, 0xC25A00, 0x2F64D6, 0xA87400, 0x7A4FD6 };
+
+        public static bool IsDark { get; private set; }
+
+        static Theme() { Use(WantDark()); }
+
+        // 0 = Windows 설정 따라가기 (기본), 1 = 밝게, 2 = 어둡게
+        public static int Mode
+        {
+            get { int m = MiniSettings.Get("ThemeMode", 0); return m < 0 || m > 2 ? 0 : m; }
+            set { MiniSettings.Set("ThemeMode", value); }
+        }
+
+        public static bool WantDark()
+        {
+            int m = Mode;
+            if (m == 1) return false;
+            if (m == 2) return true;
+            try
+            {
+                // Windows 설정 → 개인 설정 → 색 → "기본 앱 모드"
+                using (var k = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"))
+                {
+                    object v = k == null ? null : k.GetValue("AppsUseLightTheme");
+                    return !(v is int && (int)v == 1);
+                }
+            }
+            catch { return true; }
+        }
+
+        // 팔레트를 바꾸고, 바뀐 색 지도(옛 색 → 새 색)를 돌려준다
+        static Dictionary<int, Color> Use(bool dark)
+        {
+            var map = new Dictionary<int, Color>();
+            int[] pal = dark ? DarkRgb : LightRgb;
+            for (int i = 0; i < Keys.Length; i++)
+            {
+                var f = typeof(Theme).GetField(Keys[i]);
+                var old = (Color)f.GetValue(null);
+                var now = Color.FromArgb(255, Color.FromArgb(pal[i]));
+                if (old.A != 0 && old.ToArgb() != now.ToArgb()) map[old.ToArgb()] = now;
+                f.SetValue(null, now);
+            }
+            IsDark = dark;
+            return map;
+        }
+
+        // 지금 설정에 맞게 다시 칠한다. 열린 창마다 만들 때 복사해 둔 색(배경 · 글자 · 강조색 필드)을 새 색으로 바꿔 끼운다.
+        public static void Restyle()
+        {
+            bool dark = WantDark();
+            if (dark == IsDark) return;
+            var map = Use(dark);
+            var forms = new List<Form>();
+            foreach (Form f in Application.OpenForms) forms.Add(f);
+            foreach (var f in forms)
+            {
+                Recolor(f, map);
+                if (f.IsHandleCreated) TitleBar(f.Handle);
+                f.Invalidate(true);
+            }
+        }
+
+        static void Recolor(Control c, Dictionary<int, Color> map)
+        {
+            Color n;
+            if (map.TryGetValue(c.BackColor.ToArgb(), out n) && c.BackColor.A == 255) c.BackColor = n;
+            if (map.TryGetValue(c.ForeColor.ToArgb(), out n)) c.ForeColor = n;
+            for (var t = c.GetType(); t != null && t.Assembly == typeof(Theme).Assembly; t = t.BaseType)
+                foreach (var f in t.GetFields(System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.DeclaredOnly))
+                {
+                    if (f.FieldType != typeof(Color)) continue;
+                    var v = (Color)f.GetValue(c);
+                    if (map.TryGetValue(v.ToArgb(), out n)) f.SetValue(c, n);
+                }
+            foreach (Control child in c.Controls) Recolor(child, map);
+        }
+
+        // 창 제목 줄도 같은 모양으로 (Windows 10 2004 이상)
+        public static void TitleBar(IntPtr h)
+        {
+            try { int dark = IsDark ? 1 : 0; Native.DwmSetWindowAttribute(h, Native.DWMWA_USE_IMMERSIVE_DARK_MODE, ref dark, sizeof(int)); }
+            catch { }
+        }
 
 
         public const string UiFont = "Malgun Gothic";
@@ -526,7 +604,7 @@ namespace SideMonitorSwitch
 
     // 단추(PillButton)는 SideMonitorSwitch.Controls.cs (V_2.13)
 
-    // 어두운 메뉴 (출력 장치 · 트레이)
+    // 메뉴 (출력 장치 · 트레이 · 위젯). 이름은 V_2 때 그대로지만 V_2.16 부터 밝은 화면도 Theme 색을 그때그때 읽어 따른다
     class DarkMenuRenderer : ToolStripProfessionalRenderer
     {
         class Colors : ProfessionalColorTable
@@ -720,8 +798,7 @@ namespace SideMonitorSwitch
         protected override void OnHandleCreated(EventArgs e)
         {
             base.OnHandleCreated(e);
-            try { int dark = 1; Native.DwmSetWindowAttribute(Handle, Native.DWMWA_USE_IMMERSIVE_DARK_MODE, ref dark, sizeof(int)); }
-            catch { }
+            Theme.TitleBar(Handle);   // 밝게 · 어둡게 (V_2.16)
             RegisterHotkeys();   // 손잡이가 다시 만들어졌을 때 전역 단축키 다시 걸기 (V_2.6)
         }
 

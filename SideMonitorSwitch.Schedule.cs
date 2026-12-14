@@ -207,8 +207,7 @@ namespace SideMonitorSwitch
         protected override void OnHandleCreated(EventArgs e)
         {
             base.OnHandleCreated(e);
-            try { int dark = 1; Native.DwmSetWindowAttribute(Handle, Native.DWMWA_USE_IMMERSIVE_DARK_MODE, ref dark, sizeof(int)); }
-            catch { }
+            Theme.TitleBar(Handle);   // 밝게 · 어둡게 (V_2.16)
         }
     }
 

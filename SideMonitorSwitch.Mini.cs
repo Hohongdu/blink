@@ -193,7 +193,7 @@ namespace SideMonitorSwitch
             base.OnHandleCreated(e);
             try
             {
-                int dark = 1; Native.DwmSetWindowAttribute(Handle, Native.DWMWA_USE_IMMERSIVE_DARK_MODE, ref dark, sizeof(int));
+                Theme.TitleBar(Handle);   // 테두리 색도 밝게 · 어둡게를 따른다 (V_2.16)
                 int round = 2; Native.DwmSetWindowAttribute(Handle, 33, ref round, sizeof(int));   // Windows 11 둥근 모서리
             }
             catch { }

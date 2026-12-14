@@ -258,6 +258,7 @@ namespace SideMonitorSwitch
     {
         NotifyIcon tray;
         ToolStripMenuItem miAutoStart, miMini, miAutoBright;
+        ToolStripMenuItem[] miTheme;   // 화면 모양: Windows 설정 따라가기 · 밝게 · 어둡게 (V_2.16)
         CountdownForm countdown;
         bool startHidden, reallyExit, trayTipShown;
         EventWaitHandle showEvent, quitEvent;
@@ -287,6 +288,19 @@ namespace SideMonitorSwitch
             miAutoBright = new ToolStripMenuItem("시간대 자동 밝기…");
             miAutoBright.Click += delegate { OpenSchedule(); };
             menu.Items.Add(miAutoBright);
+            // 화면 모양 (V_2.16): 기본은 Windows 의 "기본 앱 모드" 를 따라간다
+            var miLook = new ToolStripMenuItem("화면 모양");
+            string[] looks = { "Windows 설정 따라가기", "밝게", "어둡게" };
+            miTheme = new ToolStripMenuItem[looks.Length];
+            for (int i = 0; i < looks.Length; i++)
+            {
+                int mode = i;
+                miTheme[i] = new ToolStripMenuItem(looks[i]);
+                miTheme[i].Click += delegate { Theme.Mode = mode; Theme.Restyle(); };
+                miLook.DropDownItems.Add(miTheme[i]);
+            }
+            miLook.DropDown.Renderer = new DarkMenuRenderer();
+            menu.Items.Add(miLook);
             miAutoStart = new ToolStripMenuItem("Windows 시작 때 실행") { CheckOnClick = false };
             miAutoStart.Click += delegate
             {
@@ -296,7 +310,13 @@ namespace SideMonitorSwitch
             };
             menu.Items.Add(miAutoStart);
             menu.Items.Add("종료", null, delegate { ExitApp(); });
-            menu.Opening += delegate { miAutoStart.Checked = AutoStart.IsOn; miMini.Checked = MiniOn; miAutoBright.Checked = BrightSchedule.Enabled; };
+            menu.Opening += delegate
+            {
+                miAutoStart.Checked = AutoStart.IsOn; miMini.Checked = MiniOn; miAutoBright.Checked = BrightSchedule.Enabled;
+                for (int i = 0; i < miTheme.Length; i++) miTheme[i].Checked = Theme.Mode == i;
+            };
+            menu.Renderer = new DarkMenuRenderer();   // 트레이 메뉴도 앱과 같은 색 (V_2.16)
+            menu.Font = new Font(Theme.UiFont, 9.5f);
 
             tray = new NotifyIcon
             {
@@ -317,6 +337,8 @@ namespace SideMonitorSwitch
             SetupAutoBright();   // 시간대 자동 밝기 (V_2.11)
             // 최대 절전에서 깨어나면 훅을 다시 건다 (혹시 풀렸을 때를 대비)
             SystemEvents.PowerModeChanged += OnPowerModeChanged;
+            // Windows 의 밝게 · 어둡게 설정이 바뀌면 따라간다 (V_2.16, "Windows 설정 따라가기" 일 때만 실제로 바뀐다)
+            SystemEvents.UserPreferenceChanged += OnUserPreferenceChanged;
 
             FormClosing += delegate (object s, FormClosingEventArgs e)
             {
@@ -331,6 +353,7 @@ namespace SideMonitorSwitch
             FormClosed += delegate
             {
                 SystemEvents.PowerModeChanged -= OnPowerModeChanged;
+                SystemEvents.UserPreferenceChanged -= OnUserPreferenceChanged;
                 CopilotKey.Uninstall();
                 if (countdown != null) { countdown.Close(); countdown = null; }
                 tray.Visible = false;
@@ -358,6 +381,11 @@ namespace SideMonitorSwitch
                 }
             }) { IsBackground = true };
             t.Start();
+        }
+
+        void OnUserPreferenceChanged(object sender, UserPreferenceChangedEventArgs e)
+        {
+            if (e.Category == UserPreferenceCategory.General) OnUi(delegate { Theme.Restyle(); });
         }
 
         void OnPowerModeChanged(object sender, PowerModeChangedEventArgs e)
