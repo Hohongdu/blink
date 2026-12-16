@@ -9,10 +9,20 @@ $root = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 if (-not (Test-Path $csc)) { throw "csc.exe 를 찾지 못했습니다: $csc" }
 
-# build.ps1 의 csc 호출 부분(주석 제외)에서 소스 파일 목록을 뽑는다
-$buildText = (Get-Content (Join-Path $root 'build.ps1') -Encoding UTF8 | Where-Object { $_ -notmatch '^\s*#' }) -join "`n"
-$files = @([regex]::Matches($buildText, 'SideMonitorSwitch[\w.]*\.cs') | ForEach-Object { $_.Value } | Select-Object -Unique)
-if ($files.Count -eq 0) { throw 'build.ps1 에서 소스 파일 목록을 찾지 못했습니다' }
+# build.ps1 의 실제 '& $csc ...' 호출 인자에서 소스 파일 목록을 뽑는다.
+# 글자 검색이 아니라 PowerShell 구문 트리(AST)를 쓴다 → 주석(줄 끝 주석 포함)에 적힌 파일 이름은 들어가지 않는다 (CodeRabbit #20).
+$tokens = $null; $errs = $null
+$ast = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $root 'build.ps1'), [ref]$tokens, [ref]$errs)
+if ($errs.Count -gt 0) { throw ("build.ps1 을 읽지 못했습니다: " + $errs[0].Message) }
+$cscCalls = @($ast.FindAll({ param($n)
+        $n -is [System.Management.Automation.Language.CommandAst] -and
+        $n.CommandElements[0] -is [System.Management.Automation.Language.VariableExpressionAst] -and
+        $n.CommandElements[0].VariablePath.UserPath -eq 'csc' }, $true))
+if ($cscCalls.Count -ne 1) { throw "build.ps1 에서 '& `$csc' 호출을 하나만 찾아야 하는데 $($cscCalls.Count)개입니다" }
+$files = @($cscCalls[0].CommandElements | Select-Object -Skip 1 |
+        Where-Object { $_ -is [System.Management.Automation.Language.StringConstantExpressionAst] -and $_.Value -match '^SideMonitorSwitch[\w.]*\.cs$' } |
+        ForEach-Object { $_.Value } | Select-Object -Unique)
+if ($files.Count -eq 0) { throw 'build.ps1 의 csc 호출에서 소스 파일을 찾지 못했습니다' }
 
 $onDisk = @(Get-ChildItem $root -Filter 'SideMonitorSwitch*.cs' | ForEach-Object { $_.Name })
 $missing = @($onDisk | Where-Object { $files -notcontains $_ })
