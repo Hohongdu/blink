@@ -43,8 +43,9 @@ Windows 판 파일 나눔:
 ## 3. 빌드 · 확인
 
 - 빌드 + 설치본 패치: `build.ps1` (Windows PowerShell). 컴파일 → 실행 중인 깜빡이에 종료 신호 → `깜빡이.exe` 를 같은 이름으로 덮어쓰기 → 다시 실행.
-- 컴파일만 확인: `build.ps1` 과 같은 파일 목록을 `%WINDIR%\Microsoft.NET\Framework64\v4.0.30319\csc.exe /target:winexe /codepage:65001` 로.
-- 자동 시험은 없습니다. 대신 다음으로 확인합니다.
+- 컴파일만 확인: `powershell -ExecutionPolicy Bypass -File .github\scripts\compile-windows.ps1` (`깜빡이.exe` 는 건드리지 않음).
+- **컴파일 확인 CI**: PR · main 푸시마다 GitHub Actions(`.github/workflows/compile.yml`)가 세 판을 컴파일만 합니다 — Windows 는 `.github/scripts/compile-windows.ps1`(C# 5 · build.ps1 목록 · 경고도 실패), Mac 은 `dotnet build`, TS 는 `tsc`. PR 을 열기 전 로컬에서 같은 스크립트로 먼저 확인합니다. CI 가 빨간불이면 검토보다 먼저 고칩니다.
+- 동작 시험은 자동으로 하지 않습니다. 대신 다음으로 확인합니다.
   - 화면 그림: 창을 `PrintWindow` 로 떠서 봅니다. 반투명(layered) 위젯은 일반 화면 캡처에 잡히지 않습니다.
   - 시험 프로그램: `/main:` 으로 따로 진입점을 둔 작은 C# 파일을 함께 컴파일해, 반영(reflection)으로 내부 상태를 확인합니다 (장치에는 보내지 않음).
 - **Claude 가 직접 확인하지 못하는 것** — 검토 때 코드로 더 꼼꼼히 봐 주세요.
@@ -91,7 +92,7 @@ Codex 가 PR 을 검토할 때의 기준입니다. **검토 글은 한국어로*
 
 ### 지적하지 않아도 되는 것
 - 한국어 주석 · 한국어 UI 글자, 주석에 적힌 버전 표시(`(V_2.16)` 등).
-- 자동 시험이 없다는 것 자체 (WinForms 직접 그린 화면이라 위 3 의 방법으로 확인합니다).
+- 동작 자동 시험이 없다는 것 자체 (WinForms 직접 그린 화면이라 위 3 의 방법으로 확인합니다. 컴파일은 CI 가 확인).
 - 버전마다 브랜치 · PR 을 나누는 방식, `깜빡이.exe` 를 같은 이름으로 덮어쓰는 방식.
 - Windows 판에서 C# 5 때문에 최신 문법을 쓰지 않은 것.
 

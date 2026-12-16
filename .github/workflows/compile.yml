@@ -1,0 +1,59 @@
+# 깜빡이 컴파일 확인: PR 과 main 푸시마다 세 판을 컴파일만 해 본다.
+# 장치 제어 · 설치(깜빡이.exe 패치) · 배포는 하지 않는다.
+name: 컴파일 확인
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: compile-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    name: Windows 판 (csc · C# 5)
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: csc.exe 로 컴파일 (경고도 실패)
+        shell: powershell
+        run: .\.github\scripts\compile-windows.ps1
+
+  mac:
+    name: Mac 판 (.NET 8 · Avalonia)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+      - name: dotnet build
+        run: dotnet build mac/Kkambbagi.Mac.csproj -c Release -nologo
+
+  ts:
+    name: TypeScript 판 (tsc)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: ts
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 'lts/*'
+          cache: npm
+          cache-dependency-path: ts/package-lock.json
+      # 설치 스크립트는 돌리지 않는다 (Electron 실행 파일은 타입 검사에 필요 없음, ts/build.ps1 과 같은 방식)
+      - name: npm ci
+        run: npm ci --no-audit --no-fund --ignore-scripts
+      - name: tsc (main · preload · worker · 화면)
+        run: npm run compile
