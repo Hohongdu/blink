@@ -290,13 +290,13 @@ namespace SideMonitorSwitch
             menu.Items.Add(miAutoBright);
             // 화면 모양 (V_2.16): 기본은 Windows 의 "기본 앱 모드" 를 따라간다
             var miLook = new ToolStripMenuItem("화면 모양");
-            string[] looks = { "Windows 설정 따라가기", "밝게", "어둡게" };
+            string[] looks = Theme.ModeNames;
             miTheme = new ToolStripMenuItem[looks.Length];
             for (int i = 0; i < looks.Length; i++)
             {
                 int mode = i;
                 miTheme[i] = new ToolStripMenuItem(looks[i]);
-                miTheme[i].Click += delegate { Theme.Mode = mode; Theme.Restyle(); };
+                miTheme[i].Click += delegate { SetThemeMode(mode); };   // 큰 창 단추와 같은 길 (V_2.18)
                 miLook.DropDownItems.Add(miTheme[i]);
             }
             miLook.DropDown.Renderer = new DarkMenuRenderer();

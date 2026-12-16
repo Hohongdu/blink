@@ -106,10 +106,13 @@ namespace SideMonitorSwitch
     // 단추: 아이콘 + 글자 (글자가 없으면 아이콘만, 아이콘이 없으면 글자만 — 어느 쪽이든 가운데)
     class PillButton : Control
     {
-        readonly string glyph;
+        string glyph;
         readonly Color accent;
         bool hot, pressed;
         ButtonKind kind;
+
+        // 아이콘을 나중에 바꾸기 (화면 모양 단추, V_2.18)
+        public string GlyphText { get { return glyph; } set { if (glyph == value) return; glyph = value; Invalidate(); } }
 
         public PillButton(string glyph, string text, Color accent) : this(glyph, text, accent, ButtonKind.Normal) { }
 

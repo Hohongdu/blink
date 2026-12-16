@@ -10,3 +10,4 @@ node_modules/
 # 개인 상태 · 바로 가기
 깜빡이_장면.txt
 *.lnk
+crosscheck/
