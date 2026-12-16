@@ -81,9 +81,18 @@ namespace SideMonitorSwitch
 
         public static bool GetMute()
         {
-            bool mute = false;
-            WithDefaultVolume(delegate (IAudioEndpointVolume v) { bool m; if (v.GetMute(out m) == 0) mute = m; });
+            bool mute;
+            TryGetMute(out mute);
             return mute;
+        }
+
+        // 읽기에 성공했는지도 함께 돌려준다 (V_2.19): GetMute 는 실패해도 false(풀림)라 '못 읽음' 과 구분할 수 없다
+        public static bool TryGetMute(out bool mute)
+        {
+            bool ok = false, value = false;
+            WithDefaultVolume(delegate (IAudioEndpointVolume v) { bool m; if (v.GetMute(out m) == 0) { value = m; ok = true; } });
+            mute = value;
+            return ok;
         }
 
         public static bool SetMute(bool mute)
