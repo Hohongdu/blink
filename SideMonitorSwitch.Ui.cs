@@ -50,6 +50,8 @@ namespace SideMonitorSwitch
         static Theme() { Use(WantDark()); }
 
         // 0 = Windows 설정 따라가기 (기본), 1 = 밝게, 2 = 어둡게
+        public static readonly string[] ModeNames = { "Windows 설정 따라가기", "밝게", "어둡게" };   // 트레이 메뉴 · 큰 창 단추가 같이 씀 (V_2.18)
+
         public static int Mode
         {
             get { int m = MiniSettings.Get("ThemeMode", 0); return m < 0 || m > 2 ? 0 : m; }
@@ -246,6 +248,7 @@ namespace SideMonitorSwitch
         public const string Speaker = "";
         public const string Clock = "\uE823";   // 시간대 자동 밝기 (V_2.11)
         public const string Refresh = "\uE72C"; // 다시 확인 (V_2.12)
+        public const string Auto = "";    // 화면 모양 Windows 따라가기: 반쯤 채운 해 (V_2.18)
         public const string Down = "";
     }
 
@@ -686,6 +689,7 @@ namespace SideMonitorSwitch
         int selected;   // 0 = 고른 타일 없음
         readonly Label lblGreeting, lblSummary, lblMessage;
         readonly PillButton btnStart, btnLeave, btnHibernate;
+        readonly PillButton btnLook;   // 화면 모양: 따라가기 → 밝게 → 어둡게 (V_2.18)
         readonly ToolTip tips = MakeTips();
 
         static ToolTip MakeTips() { var t = new ToolTip(); DarkTip.Apply(t); return t; }   // 어두운 말풍선 (V_2.14)
@@ -743,7 +747,11 @@ namespace SideMonitorSwitch
             tiles[3].OutputClicked += delegate (Point p) { ShowOutputMenu(p); };
 
             // ---- 아래 줄 ----
-            lblMessage = AddLabel("", 9.5f, FontStyle.Regular, Theme.TextDim, 22, 424, 576, 28);
+            lblMessage = AddLabel("", 9.5f, FontStyle.Regular, Theme.TextDim, 22, 424, 532, 28);
+            // 화면 모양 단추 (V_2.18): 트레이 메뉴에만 있어 찾기 어려웠다 → 아래 줄 오른쪽 끝, 누를 때마다 다음 모양
+            btnLook = AddPill(Glyph.Auto, "", Theme.Light, 620 - 22 - 36, 421, 36, 34, delegate { SetThemeMode((Theme.Mode + 1) % 3); });
+            btnLook.Kind = ButtonKind.Quiet;
+            UpdateLookButton();
 
             outputMenu.Renderer = new DarkMenuRenderer();
             outputMenu.ShowImageMargin = true;
@@ -904,6 +912,23 @@ namespace SideMonitorSwitch
                 }
                 return "1 · 2 · 3 · 4 로 고르기  ·  막대는 끌거나 휠로  ·  숫자를 누르면 직접 입력  ·  Esc 숨기기";
             }
+        }
+
+        // 화면 모양 바꾸기: 큰 창 단추 · 트레이 메뉴가 같이 쓴다 (V_2.18)
+        void SetThemeMode(int mode)
+        {
+            Theme.Mode = mode;
+            Theme.Restyle();   // 실제 색이 바뀔 때만 다시 칠한다 (예: Windows 가 밝은데 따라가기 → 밝게 는 그대로)
+            UpdateLookButton();
+            string now = mode == 0 ? (Theme.IsDark ? "  (지금 Windows: 어둡게)" : "  (지금 Windows: 밝게)") : "";
+            ShowMessage("화면 모양: " + Theme.ModeNames[mode] + now, Theme.TextDim, true);
+        }
+
+        void UpdateLookButton()
+        {
+            int m = Theme.Mode;
+            btnLook.GlyphText = m == 1 ? Glyph.Bright : m == 2 ? Glyph.Moon : Glyph.Auto;
+            tips.SetToolTip(btnLook, "화면 모양: " + Theme.ModeNames[m] + "  ·  누르면 " + Theme.ModeNames[(m + 1) % 3]);
         }
 
         void ShowHint()
