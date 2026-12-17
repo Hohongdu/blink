@@ -2,6 +2,7 @@
 //   퇴근      = 지금 설정 저장 → 켜진 모니터 끄기(대기 04) → 음소거 → 최대 절전 모드
 //   작업 시작 = 퇴근 때 켜져 있던 모니터 켜기 → 저장한 밝기 · 음량 · 음소거 · 출력 장치로 되돌리기
 // 화면(UI)과 명령줄(scene 1 / scene 2)이 같은 코드를 쓴다. 모든 함수는 백그라운드 스레드에서 부른다.
+// 장치는 IDevices 로만 만진다 (V_3.0): 화면에서는 장치 서비스의 작업 스레드가, 명령줄에서는 RealDevices 로 직접 부른다.
 using System;
 using System.Collections.Generic;
 using System.Globalization;
@@ -41,12 +42,6 @@ namespace SideMonitorSwitch
         {
             get { return Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "깜빡이_장면.txt"); }
         }
-
-        // 장면은 한 번에 하나만 (화면 · 트레이 · Copilot 키가 같은 프로세스 안에서 겹치지 않게)
-        static int running;
-        public static bool Running { get { return Thread.VolatileRead(ref running) != 0; } }
-        public static bool TryBegin() { return Interlocked.CompareExchange(ref running, 1, 0) == 0; }
-        public static void End() { Interlocked.Exchange(ref running, 0); }
 
         public static SceneState Load()
         {
@@ -106,26 +101,31 @@ namespace SideMonitorSwitch
         }
 
         // ---------------- 퇴근 ----------------
-        public static SceneResult Leave(bool hibernate, Action<string> progress)
+        // 명령줄용: 실제 장치로
+        public static SceneResult Leave(bool hibernate, Action<string> progress) { return Leave(RealDevices.Instance, hibernate, progress); }
+
+        // 장면이 한 번에 하나만 도는 것은 장치 서비스가 지킨다 (V_3.0: 예전 SceneControl.Running 대신 스냅숏의 Scene)
+        internal static SceneResult Leave(IDevices d, bool hibernate, Action<string> progress)
         {
             var r = new SceneResult();
-            var sides = MonitorControl.FindSideMonitors();
+            var sides = d.SidesFrom(d.EnumMonitors());
 
             progress("지금 설정을 저장하는 중…");
             var s = new SceneState { SavedAt = DateTime.Now.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture) };
             foreach (var kv in sides)
             {
-                s.Powers[kv.Key] = MonitorControl.ReadPower(kv.Value);
-                int max;
-                s.Brights[kv.Key] = MonitorControl.ReadBrightness(kv.Value, out max);
+                s.Powers[kv.Key] = d.ReadPower(kv.Value);
+                s.Brights[kv.Key] = d.ReadBrightness(kv.Value);
             }
-            s.Brights[3] = MonitorControl.ReadLaptopBrightness();
+            s.Brights[3] = d.ReadLaptopBrightness();
             try
             {
-                s.Volume = AudioControl.GetVolume();
-                s.Muted = AudioControl.GetMute();
-                foreach (var d in AudioControl.ListOutputs())
-                    if (d.IsDefault) { s.OutputId = d.Id; s.OutputName = d.Name; }
+                s.Volume = d.GetVolume();
+                bool m;
+                d.TryGetMute(out m);
+                s.Muted = m;
+                foreach (var o in d.ListOutputs())
+                    if (o.IsDefault) { s.OutputId = o.Id; s.OutputName = o.Name; }
             }
             catch { }
 
@@ -144,27 +144,26 @@ namespace SideMonitorSwitch
                 if (!s.Powers.TryGetValue(kv.Key, out p) || p != 1) continue;
                 string name = MonitorControl.SideName(kv.Key) + " 모니터";
                 progress(name + "를 끄는 중…");
-                bool ok = MonitorControl.SetPower(kv.Value, false);
-                int settled = ok ? MonitorControl.SettlePower(kv.Value, false) : -1;
+                bool ok = d.SetPower(kv.Value, false);
+                int settled = ok ? d.SettlePower(kv.Value, false) : -1;
                 if (ok && MonitorControl.AlreadyInState(settled, false)) r.Done.Add(name + " 끔");
                 else if (ok) r.Problems.Add(name + "가 아직 꺼지지 않았어요");
                 else r.Problems.Add(name + "가 응답하지 않았어요");
-                Thread.Sleep(150);
+                d.Pause(150);
             }
 
             progress("음소거하는 중…");
             bool muted = false;
-            try { muted = AudioControl.SetMute(true) && AudioControl.GetMute(); } catch { }
+            try { bool now; muted = d.SetMute(true) && d.TryGetMute(out now) && now; } catch { }
             if (muted) r.Done.Add("음소거"); else r.Problems.Add("음소거하지 못했어요");
 
             if (hibernate)
             {
                 progress("최대 절전 모드로 들어가는 중…");
-                Thread.Sleep(300);
-                bool ok = false;
-                // 세 번째 인자 true = 이 절전 동안 깨우기 타이머(Windows 업데이트 등)로 켜지지 않게 한다 (V_1.8:
-                // 퇴근 뒤 35~74분 만에 저절로 깨어나는 일이 있었음). 전원 버튼·장치로 깨우는 것은 그대로.
-                try { ok = Application.SetSuspendState(PowerState.Hibernate, false, true); } catch { }
+                d.Pause(300);
+                // 깨우기 타이머(Windows 업데이트 등)로는 켜지지 않게 들어간다 (V_1.8: 퇴근 뒤 35~74분 만에 저절로 깨어나는 일이 있었음).
+                // 전원 버튼·장치로 깨우는 것은 그대로. → RealDevices.Hibernate
+                bool ok = d.Hibernate();
                 // 깨어나면 여기로 돌아온다
                 if (ok) r.Hibernated = true; else r.HibernateFailed = true;
             }
@@ -172,12 +171,17 @@ namespace SideMonitorSwitch
         }
 
         // ---------------- 작업 시작 ----------------
-        public static SceneResult Start(Action<string> progress)
+        // 명령줄용: 실제 장치 · 저장 파일로
+        public static SceneResult Start(Action<string> progress) { return Start(RealDevices.Instance, Load(), progress); }
+
+        internal static SceneResult Start(IDevices d, Action<string> progress) { return Start(d, Load(), progress); }
+
+        // saved = 퇴근 때 저장한 설정 (없으면 null). 시험 프로그램은 파일 대신 직접 넣는다.
+        internal static SceneResult Start(IDevices d, SceneState saved, Action<string> progress)
         {
             var r = new SceneResult();
-            var saved = Load();
             r.HadSave = saved != null;
-            var sides = MonitorControl.FindSideMonitors();
+            var sides = d.SidesFrom(d.EnumMonitors());
 
             // 1) 모니터 켜기: 저장이 있으면 그때 켜져 있던 모니터, 없으면 둘 다
             var toOn = new List<int>();
@@ -191,14 +195,14 @@ namespace SideMonitorSwitch
                 string name = MonitorControl.SideName(side) + " 모니터";
                 SideMonitor m;
                 if (!sides.TryGetValue(side, out m)) { r.Problems.Add(name + "를 찾지 못했어요"); continue; }
-                if (MonitorControl.ReadPower(m) == 1) { r.Done.Add(name + " 이미 켜짐"); continue; }
+                if (d.ReadPower(m) == 1) { r.Done.Add(name + " 이미 켜짐"); continue; }
                 progress(name + "를 켜는 중…");
-                bool ok = MonitorControl.SetPower(m, true);
-                int settled = ok ? MonitorControl.SettlePower(m, true) : -1;
+                bool ok = d.SetPower(m, true);
+                int settled = ok ? d.SettlePower(m, true) : -1;
                 if (ok && settled == 1) r.Done.Add(name + " 켬");
                 else if (ok) r.Problems.Add(name + "가 아직 켜지지 않았어요");
                 else r.Problems.Add(name + "가 응답하지 않았어요");
-                Thread.Sleep(150);
+                d.Pause(150);
             }
 
             // 2) 밝기 되돌리기 (저장한 값이 있을 때만)
@@ -210,7 +214,7 @@ namespace SideMonitorSwitch
                     if (kv.Value < 0) continue;
                     if (kv.Key == 3)
                     {
-                        if (MonitorControl.SetLaptopBrightness(kv.Value)) r.Done.Add("노트북 밝기 " + kv.Value);
+                        if (d.SetLaptopBrightness(kv.Value)) r.Done.Add("노트북 밝기 " + kv.Value);
                         else r.Problems.Add("노트북 밝기를 되돌리지 못했어요");
                         continue;
                     }
@@ -218,10 +222,10 @@ namespace SideMonitorSwitch
                     if (!sides.TryGetValue(kv.Key, out m) || !toOn.Contains(kv.Key)) continue;   // 꺼 둔 모니터는 건드리지 않는다
                     string name = MonitorControl.SideName(kv.Key) + " 모니터";
                     // 막 켜진 모니터는 첫 명령을 놓칠 수 있어, 쓴 뒤 읽어 보고 다르면 한 번 더 쓴다
-                    bool ok = MonitorControl.SetBrightness(m, kv.Value);
-                    Thread.Sleep(150);
-                    int max, now = MonitorControl.ReadBrightness(m, out max);
-                    if (ok && now >= 0 && now != kv.Value) { MonitorControl.SetBrightness(m, kv.Value); Thread.Sleep(150); now = MonitorControl.ReadBrightness(m, out max); }
+                    bool ok = d.SetBrightness(m, kv.Value);
+                    d.Pause(150);
+                    int now = d.ReadBrightness(m);
+                    if (ok && now >= 0 && now != kv.Value) { d.SetBrightness(m, kv.Value); d.Pause(150); now = d.ReadBrightness(m); }
                     if (ok && (now == kv.Value || now < 0)) r.Done.Add(name + " 밝기 " + kv.Value);
                     else r.Problems.Add(name + " 밝기를 " + kv.Value + "(으)로 되돌리지 못했어요");
                 }
@@ -236,21 +240,20 @@ namespace SideMonitorSwitch
                 bool onSaved = true;   // 지금 기본 출력이 저장한 출력인가 (아니면 저장한 음량을 다른 장치에 쓰지 않는다)
                 if (saved != null && saved.OutputId.Length > 0)
                 {
-                    // 모니터 스피커(HDMI)는 모니터가 켜진 뒤 몇 초 늦게 나타날 수 있어 6초까지 기다린다
+                    // 모니터 스피커(HDMI)는 모니터가 켜진 뒤 몇 초 늦게 나타날 수 있어 6초까지(1초씩 6번) 기다린다
                     bool present = false;
-                    DateTime end = DateTime.Now.AddSeconds(6);
-                    while (true)
+                    for (int i = 0; ; i++)
                     {
-                        foreach (var d in AudioControl.ListOutputs())
+                        foreach (var o in d.ListOutputs())
                         {
-                            if (d.Id != saved.OutputId) continue;
+                            if (o.Id != saved.OutputId) continue;
                             present = true;
-                            if (!d.IsDefault) AudioControl.SetDefaultOutput(d.Id);
+                            if (!o.IsDefault) d.SetDefaultOutput(o.Id);
                         }
-                        if (present || DateTime.Now >= end) break;
-                        Thread.Sleep(1000);
+                        if (present || i >= 6) break;
+                        d.Pause(1000);
                     }
-                    onSaved = present && IsDefaultOutput(saved.OutputId);
+                    onSaved = present && IsDefaultOutput(d, saved.OutputId);
                     string oname = saved.OutputName.Length > 0 ? saved.OutputName : "저장한 출력 장치";
                     if (onSaved) r.Done.Add("출력 " + oname);
                     else if (!present) r.Problems.Add(oname + "를 찾지 못했어요");
@@ -260,12 +263,12 @@ namespace SideMonitorSwitch
                 if (saved != null && saved.Volume >= 0)
                 {
                     if (!onSaved) r.Done.Add("음량은 그대로 둠 (저장한 출력이 아니라서)");
-                    else if (AudioControl.SetVolume(saved.Volume)) r.Done.Add("음량 " + saved.Volume);
+                    else if (d.SetVolume(saved.Volume)) r.Done.Add("음량 " + saved.Volume);
                     else r.Problems.Add("음량을 되돌리지 못했어요");
                 }
                 // 음소거는 저장한 출력을 못 찾아도 되돌린다 (퇴근 때 걸린 음소거를 풀어 지금 출력으로라도 소리가 나게)
                 bool wantMute = saved != null && saved.Muted;
-                if (AudioControl.SetMute(wantMute)) r.Done.Add(wantMute ? "음소거 유지" : "음소거 풀기");
+                if (d.SetMute(wantMute)) r.Done.Add(wantMute ? "음소거 유지" : "음소거 풀기");
                 else r.Problems.Add("음소거를 바꾸지 못했어요");
             }
             catch { r.Problems.Add("소리 설정을 바꾸지 못했어요"); }
@@ -273,16 +276,15 @@ namespace SideMonitorSwitch
             return r;
         }
 
-        // 출력 장치를 바꾼 직후 Windows 가 기본 출력으로 알려 줄 때까지 잠깐 기다려 확인한다 (최대 2초)
-        static bool IsDefaultOutput(string id)
+        // 출력 장치를 바꾼 직후 Windows 가 기본 출력으로 알려 줄 때까지 잠깐 기다려 확인한다 (최대 2초: 0.25초씩 8번)
+        static bool IsDefaultOutput(IDevices d, string id)
         {
-            DateTime end = DateTime.Now.AddSeconds(2);
-            while (true)
+            for (int i = 0; ; i++)
             {
-                foreach (var d in AudioControl.ListOutputs())
-                    if (d.Id == id && d.IsDefault) return true;
-                if (DateTime.Now >= end) return false;
-                Thread.Sleep(250);
+                foreach (var o in d.ListOutputs())
+                    if (o.Id == id && o.IsDefault) return true;
+                if (i >= 8) return false;
+                d.Pause(250);
             }
         }
     }

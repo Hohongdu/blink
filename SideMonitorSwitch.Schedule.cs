@@ -236,7 +236,7 @@ namespace SideMonitorSwitch
 
         void AutoBrightTick()
         {
-            if (!BrightSchedule.Enabled || !loaded || busy || SceneControl.Running) return;
+            if (!BrightSchedule.Enabled || !snap.Loaded || snap.Busy || snap.Scene) return;
             BrightSlot slot; DateTime start;
             int target = BrightSchedule.Target(BrightSchedule.Load(), DateTime.Now, out slot, out start);
             if (start != autoSlotStart) { autoSlotStart = start; autoHeld.Clear(); }   // 새 시간대: 직접 바꾼 것도 다시 자동으로
@@ -245,8 +245,8 @@ namespace SideMonitorSwitch
             for (int side = 1; side <= 2; side++)
             {
                 int p, b;
-                bool on = BrightSchedule.Monitors && sides.ContainsKey(side) && powers.TryGetValue(side, out p) && p == 1
-                          && brights.TryGetValue(side, out b) && b >= 0;
+                bool on = BrightSchedule.Monitors && snap.Sides.ContainsKey(side) && snap.Powers.TryGetValue(side, out p) && p == 1
+                          && snap.Brights.TryGetValue(side, out b) && b >= 0;
                 if (on) changed |= ApplyAuto(side, target);
                 else autoLast.Remove(side);   // 꺼져 있으면 잊는다 → 켜지면 다시 쓴다
             }
@@ -259,7 +259,7 @@ namespace SideMonitorSwitch
             if (autoHeld.Contains(key)) return false;
             int last, cur;
             if (autoLast.TryGetValue(key, out last) && last == target) return false;
-            if (!brights.TryGetValue(key, out cur) || cur < 0) return false;
+            if (!snap.Brights.TryGetValue(key, out cur) || cur < 0) return false;
             autoLast[key] = target;
             if (cur == target) return false;
             autoWriting = true;

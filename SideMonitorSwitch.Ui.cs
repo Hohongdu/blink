@@ -272,20 +272,6 @@ namespace SideMonitorSwitch
         }
     }
 
-    // 밝기·음량처럼 0~100 값을 가진 대상 하나 (읽기/쓰기 방법)
-    class LevelTarget
-    {
-        public string Title;           // "왼쪽 모니터 밝기"
-        public bool Sound;             // 음량이면 true
-        // 강조색은 저장하지 않고 쓸 때마다 Theme 에서 읽는다: 화면 모양을 바꾼 뒤에도 옛 색이 남지 않게 (V_2.17, Codex 리뷰 #17)
-        public Color Accent { get { return Sound ? Theme.Sound : Theme.Light; } }
-        public Func<int> Read;         // 백그라운드에서 호출
-        public Func<int, bool> Write;  // 백그라운드에서 호출
-        public Action<int> Store;      // 새 값을 화면 쪽 기록에 반영 (UI 스레드)
-        // 이 대상에 쓸 값 / 이미 쓴 값 (MainForm.levelLock 으로 보호). 대상마다 따로 둔다 (V_1.5, Codex 검토 1번)
-        public int Pending, Written;
-    }
-
     enum TileKind { Monitor, Laptop, Sound }
 
     // 장치 타일 하나: 번호 · 아이콘 · 이름 · 상태 + (모니터) 전원 스위치 / (소리) 음소거 · 출력 장치 + 아래 막대
@@ -671,20 +657,13 @@ namespace SideMonitorSwitch
         static readonly int[] SideOf = { 1, 0, 2, 0 };     // 전원 대상 모니터 (0 = 없음)
 
         readonly float scale;
-        bool busy, refreshing, loaded, writing;
-        bool muteBusy;   // 음소거 바꾸는 중 (V_2.19)
 
-        // 마지막으로 읽은 상태
-        Dictionary<int, SideMonitor> sides = new Dictionary<int, SideMonitor>();
-        Dictionary<int, int> powers = new Dictionary<int, int>();
-        Dictionary<int, int> brights = new Dictionary<int, int>();   // 1 왼쪽, 2 오른쪽, 3 노트북
-        int volume = -1;
-        bool muted;
+        // 장치 상태는 장치 서비스가 가진다 (V_3.0). 화면은 받은 스냅숏(snap)만 읽고, 바꿀 때는 서비스에 명령을 보낸다.
+        // snap 은 화면 스레드에서만 바꾼다 (서비스 알림 · 화면에서 보낸 명령 직후).
+        readonly DeviceService devices;
+        DeviceSnapshot snap = DeviceSnapshot.Empty;
+        // 출력 장치를 책상 순서로 늘어놓은 것 (snap.Outputs 를 모니터 자리에 맞춰 정렬한 화면 표시용)
         List<AudioDevice> outputs = new List<AudioDevice>();
-
-        // 밝기·음량 쓰기: 끌어도 마지막 값만 쓰도록 대상마다 "원하는 값"을 따로 둔다
-        readonly Dictionary<int, LevelTarget> targets = new Dictionary<int, LevelTarget>();
-        readonly object levelLock = new object();
 
         readonly DeviceTile[] tiles = new DeviceTile[4];
         int selected;   // 0 = 고른 타일 없음
@@ -703,6 +682,13 @@ namespace SideMonitorSwitch
         public MainForm()
         {
             using (var g = CreateGraphics()) scale = g.DpiX / 96f;
+
+            // 장치 서비스: 작업 스레드 하나가 장치 명령을 차례로 실행하고, 알림은 OnUi 로 이 창의 스레드에 넘긴다 (V_3.0)
+            devices = new DeviceService(RealDevices.Instance, delegate (Action a) { OnUi(delegate { a(); }); }, true);
+            devices.Changed += OnDevicesChanged;
+            devices.Message += delegate (string text, Tone tone) { ShowMessage(text, ToneColor(tone), true); };
+            devices.Refreshed += CheckNewMonitors;
+            FormClosed += delegate { devices.Dispose(); };
 
             Text = Theme.AppTitle;
             Icon = Theme.LoadAppIcon();
@@ -836,7 +822,7 @@ namespace SideMonitorSwitch
         {
             lblGreeting.Text = Greeting();
             lblSummary.Text = Summary();
-            bool scene = SceneControl.Running;
+            bool scene = snap.Scene, busy = snap.Busy, loaded = snap.Loaded;
             btnStart.Enabled = btnLeave.Enabled = btnHibernate.Enabled = !busy && !scene;
             bool lockAll = busy || scene || !loaded;
 
@@ -844,14 +830,16 @@ namespace SideMonitorSwitch
             {
                 var t = tiles[i];
                 int side = SideOf[i], key = TargetOf[i];
+                bool spin = side > 0 && snap.BusyKey == side;   // 전원을 바꾸는 중인 타일 (V_3.0: 서비스 스냅숏에서)
+                if (t.Busy != spin) t.Busy = spin;
                 int b;
-                bool hasBright = brights.TryGetValue(key, out b) && b >= 0;
+                bool hasBright = snap.Brights.TryGetValue(key, out b) && b >= 0;
                 if (side > 0)
                 {
                     SideMonitor m;
-                    bool present = sides.TryGetValue(side, out m);
+                    bool present = snap.Sides.TryGetValue(side, out m);
                     int p = -1;
-                    if (present && !powers.TryGetValue(side, out p)) p = -1;
+                    if (present && !snap.Powers.TryGetValue(side, out p)) p = -1;
                     string st; Color sc;
                     if (!loaded) { st = "확인 중…"; sc = Theme.TextFaint; }
                     else if (!present) { st = "연결 안 됨"; sc = Theme.TextFaint; }
@@ -873,9 +861,11 @@ namespace SideMonitorSwitch
             }
 
             var s = tiles[3];
+            bool soundSpin = snap.BusyKey == 4;   // 출력 장치를 바꾸는 중
+            if (s.Busy != soundSpin) s.Busy = soundSpin;
             s.SetInfo("소리", "", "", Theme.TextDim, false, true);
-            s.SetSound(loaded ? DefaultOutputShort() : "확인 중…", muted);
-            s.SetLevel(volume, volume >= 0);
+            s.SetSound(loaded ? DefaultOutputShort() : "확인 중…", snap.Muted);
+            s.SetLevel(snap.Volume, snap.Volume >= 0);
             s.Locked = lockAll;
             UpdateMinis();   // 미니 위젯 · 트레이 팝업 (V_2.1)
         }
@@ -892,12 +882,12 @@ namespace SideMonitorSwitch
 
         string Summary()
         {
-            if (SceneControl.Running) return "장면을 실행하는 중…";
-            if (!loaded) return "상태 확인 중…";
+            if (snap.Scene) return "장면을 실행하는 중…";
+            if (!snap.Loaded) return "상태 확인 중…";
             int on = 0;
-            foreach (var kv in powers) if (kv.Value == 1) on++;
-            string mon = sides.Count == 0 ? "모니터 없음" : "모니터 " + on + "/" + sides.Count + "대 켜짐";
-            string snd = volume < 0 ? "소리 응답 없음" : muted ? "음소거" : "소리 → " + DefaultOutputShort();
+            foreach (var kv in snap.Powers) if (kv.Value == 1) on++;
+            string mon = snap.Sides.Count == 0 ? "모니터 없음" : "모니터 " + on + "/" + snap.Sides.Count + "대 켜짐";
+            string snd = snap.Volume < 0 ? "소리 응답 없음" : snap.Muted ? "음소거" : "소리 → " + DefaultOutputShort();
             return mon + "  ·  " + snd;
         }
 
@@ -1008,10 +998,10 @@ namespace SideMonitorSwitch
 
         string LevelOffReason(int idx)
         {
-            if (busy || SceneControl.Running) return "다른 작업이 끝난 뒤 다시 해 주세요";
+            if (snap.Busy || snap.Scene) return "다른 작업이 끝난 뒤 다시 해 주세요";
             if (idx == 3) return "음량을 읽지 못했어요";
             int side = SideOf[idx], p;
-            if (side > 0 && powers.TryGetValue(side, out p) && p != 1) return Names.Monitor(side) + "가 꺼져 있어 밝기를 바꿀 수 없어요";
+            if (side > 0 && snap.Powers.TryGetValue(side, out p) && p != 1) return Names.Monitor(side) + "가 꺼져 있어 밝기를 바꿀 수 없어요";
             return Names.Target(TargetOf[idx]) + " 밝기를 읽지 못했어요";
         }
 
@@ -1070,48 +1060,6 @@ namespace SideMonitorSwitch
 
         // ================= 밝기·음량 =================
 
-        LevelTarget Target(int key)
-        {
-            LevelTarget t;
-            if (targets.TryGetValue(key, out t)) return t;
-            if (key == 4)
-            {
-                t = new LevelTarget
-                {
-                    Title = "음량", Sound = true, Read = AudioControl.GetVolume,
-                    // 음량을 바꾸면 음소거도 푼다 (Windows 음량 키와 같은 동작)
-                    Write = delegate (int v) { bool ok = AudioControl.SetVolume(v); AudioControl.SetMute(false); return ok; },
-                    Store = delegate (int v) { volume = v; muted = false; }
-                };
-                t.Pending = t.Written = volume;
-            }
-            else if (key == 3)
-            {
-                t = new LevelTarget
-                {
-                    Title = Names.Laptop + " 밝기",
-                    Read = MonitorControl.ReadLaptopBrightness, Write = MonitorControl.SetLaptopBrightness,
-                    Store = delegate (int v) { brights[3] = v; }
-                };
-            }
-            else
-            {
-                SideMonitor m;
-                if (!sides.TryGetValue(key, out m)) return null;
-                int n = key;
-                t = new LevelTarget
-                {
-                    Title = Names.Monitor(n) + " 밝기",
-                    Read = delegate { int max; return MonitorControl.ReadBrightness(m, out max); },
-                    Write = delegate (int v) { return MonitorControl.SetBrightness(m, v); },
-                    Store = delegate (int v) { brights[n] = v; }
-                };
-            }
-            if (key != 4) { int b; t.Pending = t.Written = brights.TryGetValue(key, out b) ? b : -1; }
-            targets[key] = t;
-            return t;
-        }
-
         // 밝기 통일 (V_2.7): 켜져 있고 밝기를 읽을 수 있는 모니터 (1 왼쪽 · 2 오른쪽)
         List<int> SyncTargets()
         {
@@ -1119,26 +1067,27 @@ namespace SideMonitorSwitch
             for (int side = 1; side <= 2; side++)
             {
                 int p, b;
-                if (!sides.ContainsKey(side)) continue;
-                if (!powers.TryGetValue(side, out p) || p != 1) continue;
-                if (!brights.TryGetValue(side, out b) || b < 0) continue;
+                if (!snap.Sides.ContainsKey(side)) continue;
+                if (!snap.Powers.TryGetValue(side, out p) || p != 1) continue;
+                if (!snap.Brights.TryGetValue(side, out b) || b < 0) continue;
                 list.Add(side);
             }
             return list;
         }
 
-        // 노트북 밝기를 켜진 모니터들에 똑같이 쓴다. 쓰기는 SetLevel 의 대기열을 그대로 탄다 (DDC 명령은 한 번에 하나씩)
+        // 노트북 밝기를 켜진 모니터들에 똑같이 쓴다. 쓰기는 장치 서비스의 대기열을 그대로 탄다 (DDC 명령은 한 번에 하나씩).
+        // 한 모니터가 실패해도 다른 모니터는 계속 쓴다 (V_3.0, 교차검증 9번)
         void SyncBrightness()
         {
-            if (busy || SceneControl.Running) return;
+            if (snap.Busy || snap.Scene) return;
             int lb;
-            if (!brights.TryGetValue(3, out lb) || lb < 0) { ShowMessage(Names.Laptop + " 밝기를 읽지 못했어요", Theme.Warn, true); return; }
+            if (!snap.Brights.TryGetValue(3, out lb) || lb < 0) { ShowMessage(Names.Laptop + " 밝기를 읽지 못했어요", Theme.Warn, true); return; }
             var list = SyncTargets();
             if (list.Count == 0) { ShowMessage("켜져 있는 모니터가 없어요", Theme.Warn, true); return; }
             int changed = 0;
             foreach (int side in list)
             {
-                int b; brights.TryGetValue(side, out b);
+                int b; snap.Brights.TryGetValue(side, out b);
                 if (b == lb) continue;
                 SetLevel(side, lb);
                 changed++;
@@ -1147,106 +1096,24 @@ namespace SideMonitorSwitch
             else ShowMessage("모니터 밝기를 " + Names.Laptop + "과 같게 맞추는 중… (" + lb + ")", Theme.Light, false);
         }
 
-        // 화면은 바로 바꾸고, 장치에는 백그라운드에서 마지막 값만 쓴다
+        // 화면은 바로 바꾸고, 장치에는 장치 서비스가 작업 스레드에서 대상마다 마지막 값만 쓴다 (V_3.0)
         void SetLevel(int key, int v)
         {
-            if (busy || SceneControl.Running) return;
-            var t = Target(key);
-            if (t == null) return;
+            if (!devices.SetLevel(key, v)) return;
             NoteManualLevel(key);   // 직접 바꿈 → 이 대상은 다음 시간대까지 자동 밝기 멈춤 (V_2.11)
-            v = Math.Max(0, Math.Min(100, v));
-            t.Store(v);
-            lock (levelLock) t.Pending = v;
-            Render();
-            if (!writing) StartWriter(t);
+            Adopt();   // 끄는 동안 막대가 바로 따라오게 (서비스 알림을 기다리지 않음)
         }
 
-        // 한 번에 하나의 대상만 쓴다 (DDC 명령이 겹치지 않도록). 끝나면 남은 값이 있는 대상을 찾아 이어서 쓴다.
-        void StartWriter(LevelTarget t)
-        {
-            writing = true;
-            ThreadPool.QueueUserWorkItem(delegate
-            {
-                bool failed = false;
-                int last = -1;
-                while (true)
-                {
-                    int want;
-                    lock (levelLock) { want = t.Pending; if (want == t.Written) break; }
-                    if (!t.Write(want)) { failed = true; break; }
-                    lock (levelLock) t.Written = want;
-                    last = want;
-                    // DDC/CI 는 명령 사이에 50ms 이상 쉬어야 한다. 바로 다음 명령을 보내면 모니터가 성공이라 답하고도 무시할 수 있다.
-                    Thread.Sleep(120);
-                }
-                int read = failed ? -1 : t.Read();
-                // 쓴 값과 읽은 값이 다르면(명령이 묻힌 경우) 한 번 더 쓴다
-                if (!failed && last >= 0 && read >= 0 && read != last)
-                {
-                    Thread.Sleep(150);
-                    t.Write(last);
-                    Thread.Sleep(150);
-                    read = t.Read();
-                }
-
-                OnUi(delegate
-                {
-                    writing = false;
-                    bool more;
-                    lock (levelLock) more = t.Pending != t.Written;
-                    if (failed)
-                    {
-                        lock (levelLock) { t.Pending = t.Written; }
-                        ShowMessage(t.Title + " — 응답이 없어요. 다시 시도해 주세요.", Theme.Warn, true);
-                    }
-                    else if (last >= 0 && !more)
-                    {
-                        int final = read >= 0 ? read : last;
-                        t.Store(final);
-                        ShowMessage("✓  " + t.Title + " " + final, t.Accent, true);
-                    }
-
-                    LevelTarget next = null;
-                    lock (levelLock) foreach (var x in targets.Values) if (x.Pending != x.Written) { next = x; break; }
-                    if (next != null && !failed) { StartWriter(next); return; }
-                    Render();
-                    if (failed) RefreshAll();
-                });
-            });
-        }
-
-        // 화면에 남은 값이 아니라 지금 읽은 음소거를 뒤집는다 (V_2.19): 노트북 음소거 키 · Windows 음량 창으로 바꾼 뒤에는
-        // 남은 값이 틀려 첫 누름이 같은 상태를 다시 쓰고 '음소거했어요' 라고 잘못 알렸다.
+        // 지금 읽은 음소거를 뒤집는다 (V_2.19). 장치 서비스가 차례로 실행하므로 빠르게 두 번 누르면 두 번 뒤집힌다 (V_3.0)
         void ToggleMute()
         {
-            if (busy || SceneControl.Running || volume < 0 || muteBusy) return;
-            muteBusy = true;   // 빠르게 두 번 누르면 둘 다 같은 값을 읽고 같은 쪽으로 바꾸므로, 앞의 것이 끝날 때까지 받지 않는다
-            bool cached = muted;
-            ThreadPool.QueueUserWorkItem(delegate
-            {
-                // 읽기와 쓰기를 같은 장치 하나에서 (그 사이 기본 출력이 바뀌어도 다른 장치에 쓰지 않게)
-                bool read, now;
-                bool ok = AudioControl.ToggleMute(out read, out now);
-                if (!read) { now = !cached; ok = AudioControl.SetMute(now); }   // 못 읽었을 때만 화면 값을 믿는다
-                OnUi(delegate
-                {
-                    muteBusy = false;
-                    if (ok) { muted = now; ShowMessage(now ? "음소거했어요" : "✓  음소거를 풀었어요", Theme.Sound, true); }
-                    else
-                    {
-                        if (read) muted = now;   // 바꾸지는 못했어도 방금 읽은 상태는 맞다
-                        ShowMessage("음소거를 바꾸지 못했어요", Theme.Warn, true);
-                    }
-                    Render();
-                });
-            });
+            devices.ToggleMute();
         }
-
         // ================= 출력 장치 =================
 
         void ShowOutputMenu(Point screenPt)
         {
-            if (busy || SceneControl.Running || !loaded) return;
+            if (snap.Busy || snap.Scene || !snap.Loaded) return;
             if (selected != 4) Select(4);
             outputMenu.Items.Clear();
             if (outputs.Count == 0)
@@ -1267,27 +1134,9 @@ namespace SideMonitorSwitch
         {
             string dname = OutputName(d);
             if (d.IsDefault) { ShowMessage("이미 " + dname + Names.Ro(dname) + " 나오고 있어요", Theme.TextDim, true); return; }
-            if (busy || SceneControl.Running) return;
-
-            busy = true;
-            tiles[3].Busy = true;
-            Render();
-            ThreadPool.QueueUserWorkItem(delegate
-            {
-                bool ok = AudioControl.SetDefaultOutput(d.Id);
-                List<AudioDevice> list = null;
-                try { list = AudioControl.ListOutputs(); } catch { }
-                OnUi(delegate
-                {
-                    busy = false;
-                    tiles[3].Busy = false;
-                    if (list != null) SetOutputs(list);
-                    if (ok) ShowMessage("✓  소리를 " + dname + Names.Ro(dname) + " 바꿨어요", Theme.On, true);
-                    else ShowMessage("출력 장치를 바꾸지 못했어요", Theme.Warn, true);
-                    Render();
-                    RefreshAll();
-                });
-            });
+            // 바꾼 뒤 새로 읽기 · 알림은 장치 서비스가 한다 (V_3.0)
+            if (!devices.SetOutput(d.Id, dname)) return;
+            Adopt();
         }
 
         string DefaultOutputShort()
@@ -1300,7 +1149,7 @@ namespace SideMonitorSwitch
         int OutputSide(AudioDevice d)
         {
             string head = HeadName(d.Name);
-            foreach (var kv in sides)
+            foreach (var kv in snap.Sides)
             {
                 string model = kv.Value.Model ?? "";
                 if (model.Length == 0) continue;
@@ -1331,7 +1180,7 @@ namespace SideMonitorSwitch
         string OutputDetail(AudioDevice d)
         {
             int side = OutputSide(d);
-            if (side > 0) return sides[side].Model;
+            if (side > 0) return snap.Sides[side].Model;
             if (IsLaptopSpeaker(d)) return "내장 스피커";
             return DriverName(d.Name);
         }
@@ -1369,130 +1218,59 @@ namespace SideMonitorSwitch
 
         // 단축키 · 위젯 · 큰 창이 같이 쓴다. 켤지 끌지는 화면에 남은 값이 아니라 지금 읽은 전원으로 정한다 (V_2.19):
         // 큰 창이 숨어 있는 동안 모니터가 스스로 대기에 들어가면 남은 값은 '켜짐' 이라, 켜려고 눌러도 끄기로 판단했었다.
+        // 읽기 · 켜기/끄기 · 결과 알림 · 새로 읽기는 장치 서비스의 작업 스레드가 한다 (V_3.0)
         void TogglePower(int sideNo)
         {
-            if (busy || SceneControl.Running) return;
-            busy = true;
-            var tile = tiles[sideNo == 1 ? 0 : 2];
-            tile.Busy = true;
-            Render();
-            string name = Names.Monitor(sideNo);
-            ShowMessage(name + " 전원을 확인하는 중…  잠시만 기다려 주세요", Theme.TextDim, false);
-
-            ThreadPool.QueueUserWorkItem(delegate
-            {
-                // 화면 구성이 바뀌면 모니터 핸들도 바뀌므로 실행할 때마다 다시 찾는다.
-                SideMonitor target;
-                bool found = MonitorControl.FindSideMonitors().TryGetValue(sideNo, out target);
-                // 켜짐을 확인했을 때만 끈다(대기 04). 대기 중이거나 응답이 없으면 켜기(01)를 보낸다 — 켜진 모니터에 켜기는 해가 없다.
-                int current = found ? MonitorControl.ReadPower(target) : -1;
-                bool on = current != 1;
-                bool ok = found && MonitorControl.SetPower(target, on);
-                // 켜고 끈 직후에는 몇 초간 DDC 응답이 없으므로, 새 상태가 읽힐 때까지 기다린다 (V_1.4)
-                int settled = ok ? MonitorControl.SettlePower(target, on) : current;
-                Thread.Sleep(300);
-
-                OnUi(delegate
-                {
-                    busy = false;
-                    tile.Busy = false;
-                    if (found) powers[sideNo] = settled;
-                    // 상태를 못 읽어 켜기를 시도한 경우: 끄려고 누른 사람이 '켰어요' 만 보면 헷갈린다
-                    string guess = current < 0 ? "  (전원 상태를 읽지 못해 켜기를 시도했어요)" : "";
-                    if (!found) ShowMessage(name + "를 찾지 못했어요.", Theme.Warn, true);
-                    // 성공은 명령을 보낸 것이 아니라, 다시 읽은 상태가 원하는 상태일 때만 (V_1.5, Codex 검토 6번)
-                    else if (ok && MonitorControl.AlreadyInState(settled, on)) ShowMessage("✓  " + name + "를 " + (on ? "켰어요." : "껐어요.") + guess, on ? Theme.On : Theme.Text, true);
-                    else if (ok && settled < 0) ShowMessage(name + "에 " + (on ? "켜기" : "끄기") + " 명령은 보냈지만 상태를 확인하지 못했어요." + guess, Theme.Warn, true);
-                    else if (ok) ShowMessage(name + "에 명령을 보냈지만 아직 " + (on ? "켜지지" : "꺼지지") + " 않았어요. 다시 시도해 주세요.", Theme.Warn, true);
-                    else ShowMessage(name + "가 응답하지 않았어요. 다시 시도해 주세요.", Theme.Warn, true);
-                    Render();
-                    RefreshAll();
-                    // 막 켜진 모니터는 몇 초간 밝기를 읽지 못할 수 있다 → 5초 뒤 한 번 더 읽는다
-                    if (on && ok) RefreshLater(5000);
-                });
-            });
-        }
-
-        void RefreshLater(int ms)
-        {
-            var again = new Timer { Interval = ms };
-            again.Tick += delegate { again.Stop(); again.Dispose(); RefreshAll(); };
-            again.Start();
+            if (!devices.TogglePower(sideNo)) return;
+            Adopt();   // 타일 돌림 표시 · 잠금
+            ShowMessage(Names.Monitor(sideNo) + " 전원을 확인하는 중…  잠시만 기다려 주세요", Theme.TextDim, false);
         }
 
         // ================= 최대 절전 모드 =================
 
-        // 윗줄 단추: 확인 없이 바로 최대 절전 모드. 깨어나면 이 함수가 돌아오므로 상태를 다시 읽는다.
+        // 윗줄 단추: 확인 없이 바로 최대 절전 모드. 깨어나면 장치 서비스가 알리고 상태를 다시 읽는다.
         void Hibernate()
         {
-            if (busy || SceneControl.Running) return;
-            busy = true;
-            Render();
+            if (!devices.Hibernate()) return;
+            Adopt();
             ShowMessage("최대 절전 모드로 들어가는 중…", Theme.TextDim, false);
-            ThreadPool.QueueUserWorkItem(delegate
-            {
-                Thread.Sleep(300);   // 안내 글자가 그려질 시간
-                bool ok = false;
-                // 세 번째 인자 true = 깨우기 타이머로 저절로 켜지지 않게 (V_1.8, 장면 퇴근과 같음)
-                try { ok = Application.SetSuspendState(PowerState.Hibernate, false, true); } catch { }
-                OnUi(delegate
-                {
-                    busy = false;
-                    if (ok) ShowMessage("✓  최대 절전 모드에서 돌아왔어요", Theme.On, true);
-                    else ShowMessage("최대 절전 모드로 들어가지 못했어요. Windows 전원 설정을 확인해 주세요.", Theme.Warn, true);
-                    Render();
-                    RefreshAll();
-                });
-            });
         }
 
         // ================= 상태 새로 읽기 =================
 
-        void RefreshAll()
+        // 장치 서비스 대기열에 넣는다. 이미 줄 서 있으면 한 번만 읽고, 다른 명령이 끝난 뒤에 읽는다 (V_3.0:
+        // 예전에는 쓰는 중 · 장면 중이면 아예 건너뛰었다)
+        void RefreshAll() { devices.Refresh(); }
+
+        // 장치 서비스가 새 스냅숏을 내놓았다 (화면 스레드)
+        void OnDevicesChanged() { Adopt(); }
+
+        // 서비스의 최신 스냅숏을 받아 그린다 (화면 스레드). 화면에서 명령을 보낸 직후에도 불러, 알림을 기다리지 않고 바로 반영한다.
+        // 이미 받은 스냅숏이면 건너뛴다 → 명령 직후 그린 뒤 뒤늦게 온 알림이 같은 그림을 또 그리지 않는다.
+        void Adopt()
         {
-            if (refreshing || busy || writing || SceneControl.Running) return;
-            refreshing = true;
-            ThreadPool.QueueUserWorkItem(delegate
-            {
-                var all = MonitorControl.EnumMonitors();
-                var found = MonitorControl.SidesFrom(all);   // 처음 설정을 마쳤으면 고른 모니터, 아니면 위치로 (V_2.12)
-                var pw = new Dictionary<int, int>();
-                var br = new Dictionary<int, int>();
-                foreach (var kv in found)
-                {
-                    pw[kv.Key] = MonitorControl.ReadPower(kv.Value);
-                    int max;
-                    br[kv.Key] = MonitorControl.ReadBrightness(kv.Value, out max);
-                }
-                int laptop = MonitorControl.ReadLaptopBrightness();
-                if (laptop >= 0) br[3] = laptop;
-
-                int vol = -1;
-                bool mute = false;
-                List<AudioDevice> outs = new List<AudioDevice>();
-                try { vol = AudioControl.GetVolume(); mute = AudioControl.GetMute(); outs = AudioControl.ListOutputs(); } catch { }
-
-                OnUi(delegate
-                {
-                    refreshing = false;
-                    loaded = true;
-                    sides = found;
-                    powers = pw;
-                    SetOutputs(outs);   // sides 가 정해진 뒤에 정렬해야 모니터 스피커를 알아본다
-                    // 밝기 · 음량을 쓰는 중이면 화면이 가진 값이 더 새롭다
-                    if (!writing)
-                    {
-                        brights = br;
-                        volume = vol;
-                        targets.Clear();   // 모니터 핸들이 바뀌었을 수 있으므로 다음에 다시 만든다
-                    }
-                    muted = mute;
-                    Render();
-                    CheckNewMonitors(all);
-                });
-            });
+            var n = devices.Snapshot;
+            if (n == snap) return;
+            // 출력 목록 · 모니터 자리는 새로 읽을 때만 통째로 바뀐다 (DeviceSnapshot.Copy 가 같은 목록을 나눠 씀) → 그때만 다시 정렬
+            bool resort = n.Outputs != snap.Outputs || n.Sides != snap.Sides;
+            snap = n;
+            if (resort) SetOutputs(snap.Outputs);   // 모니터 자리(snap.Sides)에 맞춰 출력 장치를 책상 순서로
+            Render();
         }
 
+        // 서비스 알림의 색: 색은 서비스가 아니라 화면이 지금 Theme 에서 고른다 (V_3.0)
+        static Color ToneColor(Tone tone)
+        {
+            switch (tone)
+            {
+                case Tone.Ok: return Theme.On;
+                case Tone.Text: return Theme.Text;
+                case Tone.Warn: return Theme.Warn;
+                case Tone.Sound: return Theme.Sound;
+                case Tone.Light: return Theme.Light;
+                default: return Theme.TextDim;
+            }
+        }
         void OnUi(MethodInvoker action)
         {
             try { if (!IsDisposed && IsHandleCreated) BeginInvoke(action); }
