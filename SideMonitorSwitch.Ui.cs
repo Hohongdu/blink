@@ -1224,14 +1224,14 @@ namespace SideMonitorSwitch
             bool cached = muted;
             ThreadPool.QueueUserWorkItem(delegate
             {
-                bool now;
-                bool read = AudioControl.TryGetMute(out now);
-                bool target = !(read ? now : cached);   // 못 읽었을 때만 화면 값을 믿는다
-                bool ok = AudioControl.SetMute(target);
+                // 읽기와 쓰기를 같은 장치 하나에서 (그 사이 기본 출력이 바뀌어도 다른 장치에 쓰지 않게)
+                bool read, now;
+                bool ok = AudioControl.ToggleMute(out read, out now);
+                if (!read) { now = !cached; ok = AudioControl.SetMute(now); }   // 못 읽었을 때만 화면 값을 믿는다
                 OnUi(delegate
                 {
                     muteBusy = false;
-                    if (ok) { muted = target; ShowMessage(target ? "음소거했어요" : "✓  음소거를 풀었어요", Theme.Sound, true); }
+                    if (ok) { muted = now; ShowMessage(now ? "음소거했어요" : "✓  음소거를 풀었어요", Theme.Sound, true); }
                     else
                     {
                         if (read) muted = now;   // 바꾸지는 못했어도 방금 읽은 상태는 맞다
