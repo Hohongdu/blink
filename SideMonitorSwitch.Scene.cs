@@ -227,23 +227,17 @@ namespace SideMonitorSwitch
                 }
             }
 
-            // 3) 소리: 음량 · 음소거 · 출력 장치
+            // 3) 소리: 출력 장치를 먼저 되돌리고, 그 장치가 기본 출력이 된 것을 확인한 뒤 음량 · 음소거 (V_2.20)
+            //    전에는 음량 · 음소거를 '지금' 기본 출력에 먼저 적용하고 출력을 바꿨다. 모니터가 대기인 동안 모니터 스피커(HDMI)가
+            //    사라져 Windows 가 노트북 스피커로 넘어가 있으면, 노트북만 풀리고 퇴근 때 음소거한 HDMI 는 음소거로 남았다 (교차검증 4번).
             progress("소리를 되돌리는 중…");
             try
             {
-                if (saved != null && saved.Volume >= 0)
-                {
-                    if (AudioControl.SetVolume(saved.Volume)) r.Done.Add("음량 " + saved.Volume);
-                    else r.Problems.Add("음량을 되돌리지 못했어요");
-                }
-                bool wantMute = saved != null && saved.Muted;
-                if (AudioControl.SetMute(wantMute)) r.Done.Add(wantMute ? "음소거 유지" : "음소거 풀기");
-                else r.Problems.Add("음소거를 바꾸지 못했어요");
-
+                bool onSaved = true;   // 지금 기본 출력이 저장한 출력인가 (아니면 저장한 음량을 다른 장치에 쓰지 않는다)
                 if (saved != null && saved.OutputId.Length > 0)
                 {
                     // 모니터 스피커(HDMI)는 모니터가 켜진 뒤 몇 초 늦게 나타날 수 있어 6초까지 기다린다
-                    bool switched = false, present = false;
+                    bool present = false;
                     DateTime end = DateTime.Now.AddSeconds(6);
                     while (true)
                     {
@@ -251,20 +245,45 @@ namespace SideMonitorSwitch
                         {
                             if (d.Id != saved.OutputId) continue;
                             present = true;
-                            switched = d.IsDefault || AudioControl.SetDefaultOutput(d.Id);
+                            if (!d.IsDefault) AudioControl.SetDefaultOutput(d.Id);
                         }
                         if (present || DateTime.Now >= end) break;
                         Thread.Sleep(1000);
                     }
+                    onSaved = present && IsDefaultOutput(saved.OutputId);
                     string oname = saved.OutputName.Length > 0 ? saved.OutputName : "저장한 출력 장치";
-                    if (switched) r.Done.Add("출력 " + oname);
+                    if (onSaved) r.Done.Add("출력 " + oname);
                     else if (!present) r.Problems.Add(oname + "를 찾지 못했어요");
                     else r.Problems.Add(oname + "로 바꾸지 못했어요");
                 }
+
+                if (saved != null && saved.Volume >= 0)
+                {
+                    if (!onSaved) r.Done.Add("음량은 그대로 둠 (저장한 출력이 아니라서)");
+                    else if (AudioControl.SetVolume(saved.Volume)) r.Done.Add("음량 " + saved.Volume);
+                    else r.Problems.Add("음량을 되돌리지 못했어요");
+                }
+                // 음소거는 저장한 출력을 못 찾아도 되돌린다 (퇴근 때 걸린 음소거를 풀어 지금 출력으로라도 소리가 나게)
+                bool wantMute = saved != null && saved.Muted;
+                if (AudioControl.SetMute(wantMute)) r.Done.Add(wantMute ? "음소거 유지" : "음소거 풀기");
+                else r.Problems.Add("음소거를 바꾸지 못했어요");
             }
             catch { r.Problems.Add("소리 설정을 바꾸지 못했어요"); }
 
             return r;
+        }
+
+        // 출력 장치를 바꾼 직후 Windows 가 기본 출력으로 알려 줄 때까지 잠깐 기다려 확인한다 (최대 2초)
+        static bool IsDefaultOutput(string id)
+        {
+            DateTime end = DateTime.Now.AddSeconds(2);
+            while (true)
+            {
+                foreach (var d in AudioControl.ListOutputs())
+                    if (d.Id == id && d.IsDefault) return true;
+                if (DateTime.Now >= end) return false;
+                Thread.Sleep(250);
+            }
         }
     }
 }
