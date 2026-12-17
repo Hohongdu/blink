@@ -22,7 +22,7 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
-      - name: csc.exe 로 컴파일 (경고도 실패)
+      - name: csc.exe 로 컴파일 (경고도 실패) · 가짜 장치 시험
         shell: powershell
         run: .\.github\scripts\compile-windows.ps1
 

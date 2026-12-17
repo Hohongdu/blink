@@ -1,0 +1,326 @@
+// 깜빡이 장치 서비스 시험 (V_3.0) — 가짜 장치로만 돈다. 실제 모니터 · 소리에는 아무것도 보내지 않는다.
+//   컴파일: .github/scripts/compile-windows.ps1 이 앱 소스 + 이 파일을 /main:SideMonitorSwitch.DeviceTests 로 묶어 실행한다 (CI 도 같음).
+//   시나리오는 교차검증(Codex 0322) 의 조건을 그대로 옮겼다.
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Reflection;
+using System.Text;
+
+namespace SideMonitorSwitch
+{
+    class FakeMon
+    {
+        public SideMonitor M;
+        public int Power = 1;        // 1 켜짐, 4 대기
+        public int Bright = 50;
+        public bool Respond = true;  // false = DDC 응답 없음
+        public bool FailWrite;       // 밝기 쓰기 실패
+        public Action OnRead;        // 밝기를 읽는 순간 한 번 부름 (그 사이 화면에서 새 값이 들어오는 경우를 흉내)
+    }
+
+    class FakeOut
+    {
+        public string Id, Name;
+        public int Volume = 50;
+        public bool Mute;
+    }
+
+    class FakeDevices : IDevices
+    {
+        public readonly Dictionary<int, FakeMon> Mons = new Dictionary<int, FakeMon>();
+        public int Laptop = 50;
+        public readonly List<FakeOut> Outs = new List<FakeOut>();
+        public string Default = "";
+        public bool ThrowOnOutput;
+        public readonly List<string> Log = new List<string>();   // 장치에 보낸 쓰기 명령 (순서대로)
+
+        public FakeMon AddMon(int side, int power, int bright)
+        {
+            var f = new FakeMon { Power = power, Bright = bright, M = new SideMonitor { Side = side, Device = @"\\.\FAKE" + side, Model = "FAKE" + side } };
+            Mons[side] = f;
+            return f;
+        }
+
+        public FakeOut AddOut(string id, int volume, bool mute)
+        {
+            var o = new FakeOut { Id = id, Name = id.ToUpperInvariant(), Volume = volume, Mute = mute };
+            Outs.Add(o);
+            return o;
+        }
+
+        FakeMon Find(SideMonitor m) { foreach (var f in Mons.Values) if (f.M == m) return f; return null; }
+        FakeOut Cur { get { return Outs.FirstOrDefault(o => o.Id == Default); } }
+
+        public List<SideMonitor> EnumMonitors() { return Mons.Values.Select(f => f.M).ToList(); }
+        public Dictionary<int, SideMonitor> SidesFrom(List<SideMonitor> all) { var d = new Dictionary<int, SideMonitor>(); foreach (var m in all) d[m.Side] = m; return d; }
+        public int ReadPower(SideMonitor m) { var f = Find(m); return f == null || !f.Respond ? -1 : f.Power; }
+        public bool SetPower(SideMonitor m, bool on)
+        {
+            Log.Add("power " + m.Side + " " + (on ? "01" : "04"));
+            var f = Find(m);
+            if (f == null) return false;
+            f.Power = on ? 1 : 4;
+            f.Respond = true;
+            return true;
+        }
+        public int SettlePower(SideMonitor m, bool on) { return ReadPower(m); }
+        public int ReadBrightness(SideMonitor m)
+        {
+            var f = Find(m);
+            if (f != null && f.OnRead != null) { var hook = f.OnRead; f.OnRead = null; hook(); }
+            return f == null || !f.Respond || f.Power != 1 ? -1 : f.Bright;
+        }
+        public bool SetBrightness(SideMonitor m, int value)
+        {
+            Log.Add("bright " + m.Side + " " + value);
+            var f = Find(m);
+            if (f == null || f.FailWrite) return false;
+            f.Bright = value;
+            return true;
+        }
+        public int ReadLaptopBrightness() { return Laptop; }
+        public bool SetLaptopBrightness(int value) { Log.Add("bright 3 " + value); Laptop = value; return true; }
+
+        public int GetVolume() { var c = Cur; return c == null ? -1 : c.Volume; }
+        public bool SetVolume(int percent) { var c = Cur; Log.Add("volume " + (c == null ? "-" : c.Id) + " " + percent); if (c == null) return false; c.Volume = percent; return true; }
+        public bool TryGetMute(out bool mute) { var c = Cur; mute = c != null && c.Mute; return c != null; }
+        public bool SetMute(bool mute) { var c = Cur; Log.Add("mute " + (c == null ? "-" : c.Id) + " " + (mute ? 1 : 0)); if (c == null) return false; c.Mute = mute; return true; }
+        public bool ToggleMute(out bool read, out bool muted)
+        {
+            var c = Cur;
+            read = c != null;
+            muted = c != null && c.Mute;
+            if (c == null) return false;
+            c.Mute = !c.Mute;
+            muted = c.Mute;
+            Log.Add("mute " + c.Id + " " + (c.Mute ? 1 : 0));
+            return true;
+        }
+        public List<AudioDevice> ListOutputs() { return Outs.Select(o => new AudioDevice { Id = o.Id, Name = o.Name, IsDefault = o.Id == Default }).ToList(); }
+        public bool SetDefaultOutput(string id)
+        {
+            if (ThrowOnOutput) throw new InvalidOperationException("가짜 장치 예외");
+            Log.Add("output " + id);
+            if (!Outs.Any(o => o.Id == id)) return false;
+            Default = id;
+            return true;
+        }
+        public bool Hibernate() { Log.Add("hibernate"); return true; }
+        public void Pause(int ms) { }
+    }
+
+    static class DeviceTests
+    {
+        static int passed, failed;
+        static List<string> messages = new List<string>();
+
+        static void Check(bool ok, string name)
+        {
+            if (ok) passed++; else failed++;
+            Console.WriteLine((ok ? "  통과  " : "  실패  ") + name);
+        }
+
+        static DeviceService Make(FakeDevices f)
+        {
+            messages = new List<string>();
+            var s = new DeviceService(f, delegate (Action a) { a(); }, false);
+            s.Message += delegate (string text, Tone tone) { messages.Add(text); };
+            s.Refresh();
+            s.RunQueued();
+            f.Log.Clear();
+            return s;
+        }
+
+        static bool Said(string part) { return messages.Any(m => m.Contains(part)); }
+        static int Index(FakeDevices f, string entry) { return f.Log.IndexOf(entry); }
+
+        static FakeDevices TwoMonitors()
+        {
+            var f = new FakeDevices();
+            f.AddMon(1, 1, 50);
+            f.AddMon(2, 1, 50);
+            f.AddOut("hdmi", 50, false);
+            f.AddOut("spk", 30, false);
+            f.Default = "hdmi";
+            return f;
+        }
+
+        static void NeverStandby05(FakeDevices f, string where)
+        {
+            Check(f.Log.Where(l => l.StartsWith("power ")).All(l => l.EndsWith(" 01") || l.EndsWith(" 04")), where + ": 전원은 01 · 04 만 보냄");
+        }
+
+        static int Main()
+        {
+            Console.OutputEncoding = new UTF8Encoding(false);
+            Console.WriteLine("깜빡이 장치 서비스 시험 (가짜 장치)");
+
+            // 0) 실제 장치 코드의 대기 명령이 04 인지 (05 = 완전히 끔은 다시 켤 수 없어 쓰지 않음)
+            var standby = typeof(MonitorControl).GetField("PowerStandby", BindingFlags.NonPublic | BindingFlags.Static);
+            Check(standby != null && Convert.ToInt32(standby.GetRawConstantValue()) == 4, "MonitorControl.PowerStandby == 04");
+
+            // ---------------- 전원 (Codex 0322 의 다섯 경우) ----------------
+            {
+                var f = TwoMonitors(); var s = Make(f);
+                f.Mons[1].Power = 4;   // 화면에는 켜짐이지만 모니터가 스스로 대기로
+                Check(s.TogglePower(1), "전원: 받아들임");
+                s.RunQueued();
+                Check(Index(f, "power 1 01") >= 0 && f.Mons[1].Power == 1, "전원: 화면 켜짐 · 실제 대기 → 켜기(01)");
+                Check(s.Snapshot.Powers[1] == 1 && !s.Snapshot.Busy, "전원: 끝나면 스냅숏 켜짐 · 잠금 풀림");
+                NeverStandby05(f, "전원 1");
+            }
+            {
+                var f = TwoMonitors(); var s = Make(f);
+                f.Mons[1].Respond = false;
+                s.TogglePower(1); s.RunQueued();
+                Check(Index(f, "power 1 01") >= 0, "전원: 응답 없음 → 켜기(01)");
+                Check(Said("전원 상태를 읽지 못해 켜기를 시도했어요"), "전원: 응답 없음이면 '켜기를 시도' 라고 알림");
+            }
+            {
+                var f = TwoMonitors(); var s = Make(f);
+                s.TogglePower(2); s.RunQueued();
+                Check(Index(f, "power 2 04") >= 0 && f.Mons[2].Power == 4, "전원: 켜짐 → 대기(04)");
+                NeverStandby05(f, "전원 3");
+            }
+            {
+                var f = new FakeDevices(); f.AddMon(1, 1, 50); var s = Make(f);
+                f.AddMon(2, 4, 50);   // 스냅숏에 없는, 새로 연결된 대기 모니터
+                Check(s.TogglePower(2), "전원: 스냅숏에 없는 모니터도 받아들임");
+                s.RunQueued();
+                Check(Index(f, "power 2 01") >= 0, "전원: 새로 연결된 대기 모니터 → 켜기(01)");
+            }
+            {
+                var f = TwoMonitors(); var s = Make(f);
+                f.Mons.Remove(2);   // 연결 해제
+                s.TogglePower(2); s.RunQueued();
+                Check(!f.Log.Any(l => l.StartsWith("power 2")), "전원: 연결 해제 → 명령 없음");
+                Check(Said("찾지 못했어요"), "전원: 연결 해제 → '찾지 못했어요'");
+            }
+            {
+                var f = TwoMonitors(); var s = Make(f);
+                Check(s.TogglePower(1), "잠금: 전원 바꾸기 시작");
+                Check(!s.TogglePower(2) && !s.SetLevel(1, 10) && !s.ToggleMute(), "잠금: 전원 바꾸는 동안 다른 명령은 받지 않음");
+                s.RunQueued();
+                Check(s.SetLevel(1, 10), "잠금: 끝나면 다시 받음");
+                s.RunQueued();
+            }
+
+            // ---------------- 음소거 ----------------
+            {
+                var f = TwoMonitors(); var s = Make(f);
+                f.Outs[0].Mute = true;   // 노트북 음소거 키 · Windows 음량 창으로 바깥에서 음소거
+                s.ToggleMute(); s.RunQueued();
+                Check(!f.Outs[0].Mute && !s.Snapshot.Muted, "음소거: 바깥에서 바뀐 상태를 새로 읽고 뒤집음 (풀기)");
+                Check(Said("음소거를 풀었어요"), "음소거: '풀었어요' 라고 알림");
+            }
+            {
+                var f = TwoMonitors(); var s = Make(f);
+                s.ToggleMute(); s.ToggleMute(); s.RunQueued();
+                Check(!f.Outs[0].Mute && f.Log.Count(l => l.StartsWith("mute hdmi")) == 2, "음소거: 빠르게 두 번 → 차례로 두 번 뒤집힘");
+            }
+
+            // ---------------- 밝기 · 음량 ----------------
+            {
+                var f = TwoMonitors(); var s = Make(f);
+                for (int v = 11; v <= 15; v++) s.SetLevel(1, v);   // 끄는 동안 다섯 번
+                Check(s.Snapshot.Brights[1] == 15, "밝기: 화면 값은 바로 마지막 값");
+                s.RunQueued();
+                Check(f.Log.Count(l => l.StartsWith("bright 1 ")) == 1 && f.Mons[1].Bright == 15, "밝기: 장치에는 마지막 값 한 번만");
+            }
+            {
+                var f = TwoMonitors(); var s = Make(f);
+                s.SetLevel(1, 40);
+                f.Mons[1].OnRead = delegate { s.SetLevel(1, 77); };   // 쓰고 확인하려고 읽는 순간 화면에서 새 값
+                s.RunQueued();
+                Check(f.Mons[1].Bright == 77 && s.Snapshot.Brights[1] == 77, "밝기: 확인 읽기 중에 온 새 값도 잃지 않고 이어서 씀");
+            }
+            {
+                var f = TwoMonitors(); var s = Make(f);
+                s.SetLevel(1, 10); s.SetLevel(2, 20); s.SetLevel(3, 30);
+                s.RunQueued();
+                Check(f.Mons[1].Bright == 10 && f.Mons[2].Bright == 20 && f.Laptop == 30, "밝기: 세 대상 연속 요청 모두 반영 (7번)");
+            }
+            {
+                var f = TwoMonitors(); f.Laptop = 60; f.Mons[1].Bright = 30; f.Mons[2].Bright = 30; var s = Make(f);
+                f.Mons[1].FailWrite = true;
+                s.SetLevel(1, 60); s.SetLevel(2, 60);   // 밝기 통일
+                s.RunQueued();
+                Check(f.Mons[2].Bright == 60, "밝기 통일: 왼쪽이 실패해도 오른쪽은 씀 (9번)");
+                Check(s.Snapshot.Brights[1] == 30 && s.Snapshot.Brights[2] == 60, "밝기 통일: 실패한 쪽은 다시 읽은 값으로");
+                Check(Said("왼쪽 모니터 밝기 — 응답이 없어요") && Said("오른쪽 모니터 밝기 60"), "밝기 통일: 실패 · 성공을 각각 알림");
+            }
+            {
+                var f = TwoMonitors(); f.Outs[0].Mute = true; var s = Make(f);
+                s.SetLevel(4, 33); s.RunQueued();
+                Check(f.Outs[0].Volume == 33 && !f.Outs[0].Mute && !s.Snapshot.Muted, "음량: 바꾸면 음소거도 풀림 (Windows 음량 키와 같음)");
+            }
+
+            // ---------------- 출력 장치 · 예외 ----------------
+            {
+                var f = TwoMonitors(); var s = Make(f);
+                s.SetOutput("spk", "노트북"); s.RunQueued();
+                Check(f.Default == "spk" && s.Snapshot.Outputs.Any(o => o.Id == "spk" && o.IsDefault) && !s.Snapshot.Busy, "출력: 바꾸고 새로 읽음 · 잠금 풀림");
+            }
+            {
+                var f = TwoMonitors(); var s = Make(f);
+                f.ThrowOnOutput = true;
+                s.SetOutput("spk", "노트북"); s.RunQueued();
+                Check(!s.Snapshot.Busy && Said("문제가 생겼어요"), "예외: 명령이 예외를 내도 잠금이 풀리고 알림");
+                Check(s.TogglePower(1), "예외: 그 뒤에도 명령을 받음");
+                s.RunQueued();
+            }
+
+            // ---------------- 작업 시작 (교차검증 4번) ----------------
+            {
+                var f = TwoMonitors();
+                f.Mons[1].Power = 4; f.Mons[2].Power = 4;   // 퇴근 뒤 대기
+                f.Outs[0].Mute = true;                      // 퇴근 때 음소거한 HDMI
+                f.Default = "spk";                          // 모니터가 대기인 동안 Windows 가 노트북 스피커로 넘어감
+                var s = Make(f);
+                var saved = new SceneState { OutputId = "hdmi", OutputName = "HDMI", Volume = 40, Muted = false };
+                saved.Powers[1] = 1; saved.Powers[2] = 1;
+                SceneResult res = null;
+                Check(s.RunScene(delegate (IDevices d) { return SceneControl.Start(d, saved, delegate (string t) { }); }, delegate (SceneResult r) { res = r; }, false), "작업 시작: 받아들임");
+                Check(s.Snapshot.Scene && !s.SetLevel(1, 10), "작업 시작: 도는 동안 화면 잠금");
+                s.RunQueued();
+                int o = Index(f, "output hdmi"), v = Index(f, "volume hdmi 40"), m = Index(f, "mute hdmi 0");
+                Check(o >= 0 && v > o && m > o, "작업 시작: 출력(HDMI)을 먼저 바꾸고 그 장치에 음량 · 음소거");
+                Check(!f.Outs[0].Mute && f.Outs[0].Volume == 40 && !f.Log.Any(l => l.StartsWith("volume spk") || l.StartsWith("mute spk")), "작업 시작: HDMI 음소거가 풀리고 노트북 스피커는 그대로");
+                Check(f.Mons[1].Power == 1 && f.Mons[2].Power == 1 && res != null && res.Problems.Count == 0, "작업 시작: 모니터 켜짐 · 문제 0건");
+                Check(!s.Snapshot.Scene, "작업 시작: 끝나면 잠금 풀림");
+            }
+            {
+                var f = TwoMonitors(); f.Outs.RemoveAt(0); f.Default = "spk"; f.Outs[0].Mute = true; var s = Make(f);
+                var saved = new SceneState { OutputId = "hdmi", OutputName = "HDMI", Volume = 40, Muted = false };
+                SceneResult res = null;
+                s.RunScene(delegate (IDevices d) { return SceneControl.Start(d, saved, delegate (string t) { }); }, delegate (SceneResult r) { res = r; }, false);
+                s.RunQueued();
+                Check(res != null && res.Problems.Any(p => p.Contains("찾지 못했어요")), "작업 시작: 저장한 출력이 없으면 문제로 알림");
+                Check(!f.Log.Any(l => l.StartsWith("volume")) && Index(f, "mute spk 0") >= 0, "작업 시작: 그때는 음량은 그대로 · 음소거만 풀기");
+            }
+
+            // ---------------- 퇴근 ----------------
+            // 퇴근은 장면 파일을 exe 옆에 쓴다 → 실제 깜빡이 폴더에서 돌면 사용자의 저장 장면을 덮어쓰므로 건너뛴다
+            if (File.Exists(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "깜빡이.exe")))
+                Console.WriteLine("  건너뜀  퇴근 (깜빡이 폴더에서 실행 중)");
+            else
+            {
+                var f = TwoMonitors(); var s = Make(f);
+                SceneResult res = null;
+                s.RunScene(delegate (IDevices d) { return SceneControl.Leave(d, true, delegate (string t) { }); }, delegate (SceneResult r) { res = r; }, false);
+                s.RunQueued();
+                int p1 = Index(f, "power 1 04"), p2 = Index(f, "power 2 04"), mu = Index(f, "mute hdmi 1"), h = Index(f, "hibernate");
+                Check(p1 >= 0 && p2 >= 0 && mu > Math.Max(p1, p2) && h > mu, "퇴근: 저장 → 모니터 대기(04) → 음소거 → 최대 절전 순서");
+                Check(res != null && res.Saved && res.Hibernated, "퇴근: 저장했고 절전에서 돌아옴");
+                NeverStandby05(f, "퇴근");
+                try { File.Delete(SceneControl.SavePath); } catch { }
+            }
+
+            Console.WriteLine();
+            Console.WriteLine("통과 " + passed + " · 실패 " + failed);
+            return failed == 0 ? 0 : 1;
+        }
+    }
+}
