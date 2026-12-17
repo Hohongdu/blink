@@ -672,6 +672,7 @@ namespace SideMonitorSwitch
 
         readonly float scale;
         bool busy, refreshing, loaded, writing;
+        bool muteBusy;   // 음소거 바꾸는 중 (V_2.19)
 
         // 마지막으로 읽은 상태
         Dictionary<int, SideMonitor> sides = new Dictionary<int, SideMonitor>();
@@ -1214,17 +1215,28 @@ namespace SideMonitorSwitch
             });
         }
 
+        // 화면에 남은 값이 아니라 지금 읽은 음소거를 뒤집는다 (V_2.19): 노트북 음소거 키 · Windows 음량 창으로 바꾼 뒤에는
+        // 남은 값이 틀려 첫 누름이 같은 상태를 다시 쓰고 '음소거했어요' 라고 잘못 알렸다.
         void ToggleMute()
         {
-            if (busy || SceneControl.Running || volume < 0) return;
-            bool target = !muted;
+            if (busy || SceneControl.Running || volume < 0 || muteBusy) return;
+            muteBusy = true;   // 빠르게 두 번 누르면 둘 다 같은 값을 읽고 같은 쪽으로 바꾸므로, 앞의 것이 끝날 때까지 받지 않는다
+            bool cached = muted;
             ThreadPool.QueueUserWorkItem(delegate
             {
-                bool ok = AudioControl.SetMute(target);
+                // 읽기와 쓰기를 같은 장치 하나에서 (그 사이 기본 출력이 바뀌어도 다른 장치에 쓰지 않게)
+                bool read, now;
+                bool ok = AudioControl.ToggleMute(out read, out now);
+                if (!read) { now = !cached; ok = AudioControl.SetMute(now); }   // 못 읽었을 때만 화면 값을 믿는다
                 OnUi(delegate
                 {
-                    if (ok) { muted = target; ShowMessage(target ? "음소거했어요" : "✓  음소거를 풀었어요", Theme.Sound, true); }
-                    else ShowMessage("음소거를 바꾸지 못했어요", Theme.Warn, true);
+                    muteBusy = false;
+                    if (ok) { muted = now; ShowMessage(now ? "음소거했어요" : "✓  음소거를 풀었어요", Theme.Sound, true); }
+                    else
+                    {
+                        if (read) muted = now;   // 바꾸지는 못했어도 방금 읽은 상태는 맞다
+                        ShowMessage("음소거를 바꾸지 못했어요", Theme.Warn, true);
+                    }
                     Render();
                 });
             });
@@ -1355,47 +1367,42 @@ namespace SideMonitorSwitch
 
         // ================= 전원 =================
 
-        void TogglePower(int side)
+        // 단축키 · 위젯 · 큰 창이 같이 쓴다. 켤지 끌지는 화면에 남은 값이 아니라 지금 읽은 전원으로 정한다 (V_2.19):
+        // 큰 창이 숨어 있는 동안 모니터가 스스로 대기에 들어가면 남은 값은 '켜짐' 이라, 켜려고 눌러도 끄기로 판단했었다.
+        void TogglePower(int sideNo)
         {
             if (busy || SceneControl.Running) return;
-            if (!sides.ContainsKey(side)) { ShowMessage(Names.Monitor(side) + "를 찾지 못했어요", Theme.Warn, true); return; }
-            int p;
-            bool on = !(powers.TryGetValue(side, out p) && p == 1);   // 켜져 있으면 끄고, 꺼져 있거나 모르면 켠다
-            ExecutePower(side, on);
-        }
-
-        void ExecutePower(int sideNo, bool on)
-        {
             busy = true;
             var tile = tiles[sideNo == 1 ? 0 : 2];
             tile.Busy = true;
             Render();
             string name = Names.Monitor(sideNo);
-            ShowMessage(name + "를 " + (on ? "켜는" : "끄는") + " 중…  잠시만 기다려 주세요", Theme.TextDim, false);
+            ShowMessage(name + " 전원을 확인하는 중…  잠시만 기다려 주세요", Theme.TextDim, false);
 
             ThreadPool.QueueUserWorkItem(delegate
             {
                 // 화면 구성이 바뀌면 모니터 핸들도 바뀌므로 실행할 때마다 다시 찾는다.
                 SideMonitor target;
                 bool found = MonitorControl.FindSideMonitors().TryGetValue(sideNo, out target);
-                // 화면에 보이던 상태가 오래됐을 수 있으므로 실행 직전에 한 번 더 확인한다
-                bool already = found && MonitorControl.AlreadyInState(MonitorControl.ReadPower(target), on);
-                // 끄기는 DDC 대기(04)만 쓴다 (MonitorControl.SetPower)
-                bool ok = found && !already && MonitorControl.SetPower(target, on);
+                // 켜짐을 확인했을 때만 끈다(대기 04). 대기 중이거나 응답이 없으면 켜기(01)를 보낸다 — 켜진 모니터에 켜기는 해가 없다.
+                int current = found ? MonitorControl.ReadPower(target) : -1;
+                bool on = current != 1;
+                bool ok = found && MonitorControl.SetPower(target, on);
                 // 켜고 끈 직후에는 몇 초간 DDC 응답이 없으므로, 새 상태가 읽힐 때까지 기다린다 (V_1.4)
-                int settled = ok ? MonitorControl.SettlePower(target, on) : -1;
+                int settled = ok ? MonitorControl.SettlePower(target, on) : current;
                 Thread.Sleep(300);
 
                 OnUi(delegate
                 {
                     busy = false;
                     tile.Busy = false;
-                    if (settled >= 0) powers[sideNo] = settled;
+                    if (found) powers[sideNo] = settled;
+                    // 상태를 못 읽어 켜기를 시도한 경우: 끄려고 누른 사람이 '켰어요' 만 보면 헷갈린다
+                    string guess = current < 0 ? "  (전원 상태를 읽지 못해 켜기를 시도했어요)" : "";
                     if (!found) ShowMessage(name + "를 찾지 못했어요.", Theme.Warn, true);
-                    else if (already) ShowMessage(name + "는 이미 " + (on ? "켜져" : "꺼져") + " 있어요", Theme.TextDim, true);
                     // 성공은 명령을 보낸 것이 아니라, 다시 읽은 상태가 원하는 상태일 때만 (V_1.5, Codex 검토 6번)
-                    else if (ok && MonitorControl.AlreadyInState(settled, on)) ShowMessage("✓  " + name + "를 " + (on ? "켰어요." : "껐어요."), on ? Theme.On : Theme.Text, true);
-                    else if (ok && settled < 0) ShowMessage(name + "에 " + (on ? "켜기" : "끄기") + " 명령은 보냈지만 상태를 확인하지 못했어요.", Theme.Warn, true);
+                    else if (ok && MonitorControl.AlreadyInState(settled, on)) ShowMessage("✓  " + name + "를 " + (on ? "켰어요." : "껐어요.") + guess, on ? Theme.On : Theme.Text, true);
+                    else if (ok && settled < 0) ShowMessage(name + "에 " + (on ? "켜기" : "끄기") + " 명령은 보냈지만 상태를 확인하지 못했어요." + guess, Theme.Warn, true);
                     else if (ok) ShowMessage(name + "에 명령을 보냈지만 아직 " + (on ? "켜지지" : "꺼지지") + " 않았어요. 다시 시도해 주세요.", Theme.Warn, true);
                     else ShowMessage(name + "가 응답하지 않았어요. 다시 시도해 주세요.", Theme.Warn, true);
                     Render();

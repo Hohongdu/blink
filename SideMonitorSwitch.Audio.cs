@@ -81,9 +81,38 @@ namespace SideMonitorSwitch
 
         public static bool GetMute()
         {
-            bool mute = false;
-            WithDefaultVolume(delegate (IAudioEndpointVolume v) { bool m; if (v.GetMute(out m) == 0) mute = m; });
+            bool mute;
+            TryGetMute(out mute);
             return mute;
+        }
+
+        // 읽기에 성공했는지도 함께 돌려준다 (V_2.19): GetMute 는 실패해도 false(풀림)라 '못 읽음' 과 구분할 수 없다
+        public static bool TryGetMute(out bool mute)
+        {
+            bool ok = false, value = false;
+            WithDefaultVolume(delegate (IAudioEndpointVolume v) { bool m; if (v.GetMute(out m) == 0) { value = m; ok = true; } });
+            mute = value;
+            return ok;
+        }
+
+        // 기본 출력의 음소거를 읽고 **같은 장치**에 반대로 쓴다 (V_2.19, CodeRabbit #22 지적):
+        // 읽기 · 쓰기를 따로 부르면 그 사이 기본 출력이 바뀔 때 A 를 읽고 B 에 쓸 수 있다.
+        // read = 읽기 성공, muted = 성공했으면 바뀐 뒤 상태 · 실패했으면 읽은 상태. 돌려주는 값 = 쓰기 성공.
+        public static bool ToggleMute(out bool read, out bool muted)
+        {
+            bool gotIt = false, wrote = false, state = false;
+            WithDefaultVolume(delegate (IAudioEndpointVolume v)
+            {
+                bool m;
+                if (v.GetMute(out m) != 0) return;
+                gotIt = true;
+                state = m;
+                Guid ctx = Guid.Empty;
+                if (v.SetMute(!m, ref ctx) >= 0) { wrote = true; state = !m; }
+            });
+            read = gotIt;
+            muted = state;
+            return wrote;
         }
 
         public static bool SetMute(bool mute)

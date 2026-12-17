@@ -368,6 +368,9 @@ namespace SideMonitorSwitch
 
             SetupMini();
             MaybeAskSetup();   // 처음 실행이면 모니터 설정 (V_2.12)
+            // 시작하자마자 상태를 한 번 읽는다 (V_2.19). 트레이로 시작하고 위젯도 끄면 창이 활성화되지도, 위젯에 마우스가 오지도 않아
+            // loaded 가 계속 false → 단축키 · 시간대 자동 밝기가 아무것도 하지 않았다. 다른 곳과 겹쳐 불려도 refreshing 이 한 번만 돌린다.
+            BeginInvoke((MethodInvoker)RefreshAll);
         }
 
         void WaitForSignal(EventWaitHandle ev, MethodInvoker action)
