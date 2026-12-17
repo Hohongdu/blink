@@ -17,6 +17,7 @@ namespace SideMonitorSwitch
         public int Bright = 50;
         public bool Respond = true;  // false = DDC 응답 없음
         public bool FailWrite;       // 밝기 쓰기 실패
+        public Action OnRead;        // 밝기를 읽는 순간 한 번 부름 (그 사이 화면에서 새 값이 들어오는 경우를 흉내)
     }
 
     class FakeOut
@@ -65,7 +66,12 @@ namespace SideMonitorSwitch
             return true;
         }
         public int SettlePower(SideMonitor m, bool on) { return ReadPower(m); }
-        public int ReadBrightness(SideMonitor m) { var f = Find(m); return f == null || !f.Respond || f.Power != 1 ? -1 : f.Bright; }
+        public int ReadBrightness(SideMonitor m)
+        {
+            var f = Find(m);
+            if (f != null && f.OnRead != null) { var hook = f.OnRead; f.OnRead = null; hook(); }
+            return f == null || !f.Respond || f.Power != 1 ? -1 : f.Bright;
+        }
         public bool SetBrightness(SideMonitor m, int value)
         {
             Log.Add("bright " + m.Side + " " + value);
@@ -222,6 +228,13 @@ namespace SideMonitorSwitch
                 Check(s.Snapshot.Brights[1] == 15, "밝기: 화면 값은 바로 마지막 값");
                 s.RunQueued();
                 Check(f.Log.Count(l => l.StartsWith("bright 1 ")) == 1 && f.Mons[1].Bright == 15, "밝기: 장치에는 마지막 값 한 번만");
+            }
+            {
+                var f = TwoMonitors(); var s = Make(f);
+                s.SetLevel(1, 40);
+                f.Mons[1].OnRead = delegate { s.SetLevel(1, 77); };   // 쓰고 확인하려고 읽는 순간 화면에서 새 값
+                s.RunQueued();
+                Check(f.Mons[1].Bright == 77 && s.Snapshot.Brights[1] == 77, "밝기: 확인 읽기 중에 온 새 값도 잃지 않고 이어서 씀");
             }
             {
                 var f = TwoMonitors(); var s = Make(f);

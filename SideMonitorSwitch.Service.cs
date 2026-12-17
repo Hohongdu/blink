@@ -340,12 +340,20 @@ namespace SideMonitorSwitch
                     dev.Pause(150);
                     read = ReadLevel(key);
                 }
-                bool more;
-                lock (gate) more = InFlight(key);
-                if (more) continue;   // 그 사이 새 값이 왔으면 그 값을 쓸 다음 차례가 알린다
                 int final = read >= 0 ? read : value;
-                lock (gate) { pending[key] = written[key] = final; }
-                Update(delegate (DeviceSnapshot s) { StoreLevel(s, key, final); });
+                bool more;
+                // '그 사이 새 값이 왔나' 확인과 덮어쓰기를 한 잠금 안에서: 따로 잡으면 그 틈에 들어온 SetLevel 값을 final 로 덮어 잃는다
+                lock (gate)
+                {
+                    more = InFlight(key);
+                    if (!more)
+                    {
+                        pending[key] = written[key] = final;
+                        var n = snap.Copy(); StoreLevel(n, key, final); Publish(n);
+                    }
+                }
+                if (more) continue;   // 그 사이 새 값이 왔으면 그 값을 쓸 다음 차례가 알린다
+                Notify();
                 Say("✓  " + LevelTitle(key) + " " + final, key == 4 ? Tone.Sound : Tone.Light);
             }
             if (failed.Count > 0) ReadAll();
