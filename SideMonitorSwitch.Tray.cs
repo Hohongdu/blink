@@ -417,13 +417,45 @@ namespace SideMonitorSwitch
             base.SetVisibleCore(value);
         }
 
+        [DllImport("user32.dll")] static extern bool IsIconic(IntPtr hWnd);
+        [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr hWnd, int cmd);
+        const int SW_RESTORE = 9;
+
         void ShowFromTray()
         {
             if (popup != null) popup.Hide();
             Show();
-            if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
+            // 최소화 → 위젯 때 숨긴 창의 WindowState 만 Normal 로 바뀌고 실제 창은 최소화로 남을 수 있다.
+            // 손잡이 기준으로 확실히 되돌린다 (V_3)
+            if (WindowState == FormWindowState.Minimized || IsIconic(Handle))
+            {
+                ShowWindow(Handle, SW_RESTORE);
+                WindowState = FormWindowState.Normal;
+            }
+            KeepOnScreen();
             Activate();
             RefreshAll();
+        }
+
+        // 숨어 있는 동안 화면 구성 · 배율이 바뀌면(절전 뒤 모니터 다시 연결 등) 큰 창의 원래 자리가
+        // 화면 밖 · 아주 작은 크기로 망가질 수 있다 → 열 때 크기를 설계 크기로, 제목 줄이 어느 화면에도
+        // 보이지 않으면 마우스가 있는 화면 가운데로 옮긴다 (V_3)
+        void KeepOnScreen()
+        {
+            Size want = new Size(S(620), S(462));
+            if (ClientSize.Width < want.Width * 3 / 4 || ClientSize.Height < want.Height * 3 / 4)
+                ClientSize = want;
+
+            Rectangle b = Bounds;
+            Rectangle title = new Rectangle(b.Left, b.Top, b.Width, S(30));
+            foreach (Screen sc in Screen.AllScreens)
+            {
+                Rectangle hit = Rectangle.Intersect(sc.WorkingArea, title);
+                if (hit.Width >= Math.Min(b.Width, S(120)) && hit.Height >= S(10)) return;
+            }
+            Rectangle wa = Screen.FromPoint(Cursor.Position).WorkingArea;
+            Location = new Point(wa.Left + Math.Max(0, (wa.Width - b.Width) / 2),
+                                 wa.Top + Math.Max(0, (wa.Height - b.Height) / 2));
         }
 
         void ExitApp()
