@@ -369,7 +369,7 @@ namespace SideMonitorSwitch
             SetupMini();
             MaybeAskSetup();   // 처음 실행이면 모니터 설정 (V_2.12)
             // 시작하자마자 상태를 한 번 읽는다 (V_2.19). 트레이로 시작하고 위젯도 끄면 창이 활성화되지도, 위젯에 마우스가 오지도 않아
-            // loaded 가 계속 false → 단축키 · 시간대 자동 밝기가 아무것도 하지 않았다. 다른 곳과 겹쳐 불려도 refreshing 이 한 번만 돌린다.
+            // loaded 가 계속 false → 단축키 · 시간대 자동 밝기가 아무것도 하지 않았다. 다른 곳과 겹쳐 불려도 장치 서비스가 한 번만 읽는다 (V_3.0).
             BeginInvoke((MethodInvoker)RefreshAll);
         }
 
@@ -417,13 +417,45 @@ namespace SideMonitorSwitch
             base.SetVisibleCore(value);
         }
 
+        [DllImport("user32.dll")] static extern bool IsIconic(IntPtr hWnd);
+        [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr hWnd, int cmd);
+        const int SW_RESTORE = 9;
+
         void ShowFromTray()
         {
             if (popup != null) popup.Hide();
             Show();
-            if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
+            // 최소화 → 위젯 때 숨긴 창의 WindowState 만 Normal 로 바뀌고 실제 창은 최소화로 남을 수 있다.
+            // 손잡이 기준으로 확실히 되돌린다 (V_3)
+            if (WindowState == FormWindowState.Minimized || IsIconic(Handle))
+            {
+                ShowWindow(Handle, SW_RESTORE);
+                WindowState = FormWindowState.Normal;
+            }
+            KeepOnScreen();
             Activate();
             RefreshAll();
+        }
+
+        // 숨어 있는 동안 화면 구성 · 배율이 바뀌면(절전 뒤 모니터 다시 연결 등) 큰 창의 원래 자리가
+        // 화면 밖 · 아주 작은 크기로 망가질 수 있다 → 열 때 크기를 설계 크기로, 제목 줄이 어느 화면에도
+        // 보이지 않으면 마우스가 있는 화면 가운데로 옮긴다 (V_3)
+        void KeepOnScreen()
+        {
+            Size want = new Size(S(620), S(462));
+            if (ClientSize.Width < want.Width * 3 / 4 || ClientSize.Height < want.Height * 3 / 4)
+                ClientSize = want;
+
+            Rectangle b = Bounds;
+            Rectangle title = new Rectangle(b.Left, b.Top, b.Width, S(30));
+            foreach (Screen sc in Screen.AllScreens)
+            {
+                Rectangle hit = Rectangle.Intersect(sc.WorkingArea, title);
+                if (hit.Width >= Math.Min(b.Width, S(120)) && hit.Height >= S(10)) return;
+            }
+            Rectangle wa = Screen.FromPoint(Cursor.Position).WorkingArea;
+            Location = new Point(wa.Left + Math.Max(0, (wa.Width - b.Width) / 2),
+                                 wa.Top + Math.Max(0, (wa.Height - b.Height) / 2));
         }
 
         void ExitApp()
@@ -456,7 +488,7 @@ namespace SideMonitorSwitch
         void BeginLeaveCountdown()
         {
             if (countdown != null) return;
-            if (busy || SceneControl.Running) { Balloon("지금 다른 작업 중이라 퇴근하지 않았어요", ToolTipIcon.Warning); return; }
+            if (snap.Busy || snap.Scene) { Balloon("지금 다른 작업 중이라 퇴근하지 않았어요", ToolTipIcon.Warning); return; }
             countdown = new CountdownForm(5);
             countdown.Expired += LeaveNow;
             countdown.CancelClicked += delegate { CancelCountdown("취소했어요"); };
@@ -476,33 +508,27 @@ namespace SideMonitorSwitch
         void LeaveNow()
         {
             CopilotKey.CaptureEsc = false;   // 이제부터는 취소 불가 (모니터를 끄기 시작)
-            if (!SceneControl.TryBegin())
-            {
-                countdown.Close(); countdown = null;
-                Balloon("다른 장면이 실행 중이라 퇴근하지 않았어요", ToolTipIcon.Warning);
-                return;
-            }
-            Render();   // 대시보드 잠금 (V_2)
             var cd = countdown;
-            cd.ShowProgress("시작하는 중…");
-            ThreadPool.QueueUserWorkItem(delegate
-            {
-                SceneResult r;
-                try { r = SceneControl.Leave(true, delegate (string t) { OnUi(delegate { if (!cd.IsDisposed) cd.ShowProgress(t); }); }); }
-                catch (Exception ex) { r = new SceneResult(); r.Problems.Add(ex.Message); }
-                finally { SceneControl.End(); }
-
-                OnUi(delegate
+            // 장면은 장치 서비스의 작업 스레드에서 돈다: 그동안 다른 장치 명령은 줄을 서서 기다리고, 화면은 snap.Scene 으로 잠근다 (V_3.0)
+            bool accepted = devices.RunScene(
+                delegate (IDevices d) { return SceneControl.Leave(d, true, delegate (string t) { OnUi(delegate { if (!cd.IsDisposed) cd.ShowProgress(t); }); }); },
+                delegate (SceneResult r)
                 {
                     if (!cd.IsDisposed) cd.Close();
                     countdown = null;
                     if (r.Problems.Count > 0) Balloon("퇴근 일부만 됐어요: " + string.Join(", ", r.Problems.ToArray()), ToolTipIcon.Warning);
                     else if (r.HibernateFailed) Balloon("모니터는 껐지만 최대 절전 모드로 들어가지 못했어요", ToolTipIcon.Warning);
                     else Balloon("최대 절전에서 돌아왔어요. Ctrl + Copilot 키로 작업을 시작하세요", ToolTipIcon.Info);
-                    Render();
-                    RefreshAll();
-                });
-            });
+                },
+                false);
+            if (!accepted)
+            {
+                cd.Close(); countdown = null;
+                Balloon("다른 장면이 실행 중이라 퇴근하지 않았어요", ToolTipIcon.Warning);
+                return;
+            }
+            Adopt();   // 대시보드 잠금 (V_2)
+            cd.ShowProgress("시작하는 중…");
         }
 
         CountdownForm startWin;
@@ -511,31 +537,28 @@ namespace SideMonitorSwitch
         void TrayStartWork(bool fromKey = false)
         {
             if (startWin != null) return;   // 이미 작업 시작 중이면 또 누른 것은 무시
-            if (busy || !SceneControl.TryBegin()) { Balloon("지금 다른 작업 중이에요", ToolTipIcon.Warning); return; }
-            Render();   // 대시보드 잠금 (V_2)
+            if (snap.Busy || snap.Scene) { Balloon("지금 다른 작업 중이에요", ToolTipIcon.Warning); return; }
             CountdownForm win = null;
             if (fromKey) { win = startWin = CountdownForm.ForStart(); System.Media.SystemSounds.Asterisk.Play(); }
-            else Balloon("작업을 시작하는 중…", ToolTipIcon.None);
-            ThreadPool.QueueUserWorkItem(delegate
-            {
-                SceneResult r;
-                try { r = SceneControl.Start(delegate (string t) { if (win != null) OnUi(delegate { if (!win.IsDisposed) win.ShowProgress(t); }); }); }
-                catch (Exception ex) { r = new SceneResult(); r.Problems.Add(ex.Message); }
-                finally { SceneControl.End(); }
-                OnUi(delegate
+            bool accepted = devices.RunScene(
+                delegate (IDevices d) { return SceneControl.Start(d, delegate (string t) { if (win != null) OnUi(delegate { if (!win.IsDisposed) win.ShowProgress(t); }); }); },
+                delegate (SceneResult r)
                 {
                     bool ok = r.Problems.Count == 0;
                     string text = ok ? (r.HadSave ? "퇴근 때 설정으로 되돌렸어요" : "모니터를 켰어요")
                                      : string.Join(", ", r.Problems.ToArray());
                     if (win != null && !win.IsDisposed) { win.FormClosed += delegate { startWin = null; }; win.ShowResult(ok, text); }
                     else { startWin = null; Balloon(ok ? "✓ 작업을 시작했어요 · " + text : "일부만 됐어요: " + text, ok ? ToolTipIcon.Info : ToolTipIcon.Warning); }
-                    RefreshAll();
-                    // 대기에서 깬 모니터는 몇 초 동안 '응답 없음'일 수 있어 한 번 더 새로 읽는다 (RunScene 과 같음)
-                    var again = new System.Windows.Forms.Timer { Interval = 5000 };
-                    again.Tick += delegate { again.Dispose(); RefreshAll(); };
-                    again.Start();
-                });
-            });
-        }
-    }
+                },
+                true);   // 대기에서 깬 모니터는 몇 초 동안 '응답 없음'일 수 있어 5초 뒤 한 번 더 새로 읽는다
+            if (!accepted)
+            {
+                if (win != null) win.Close();
+                startWin = null;
+                Balloon("지금 다른 작업 중이에요", ToolTipIcon.Warning);
+                return;
+            }
+            if (win == null) Balloon("작업을 시작하는 중…", ToolTipIcon.None);
+            Adopt();   // 대시보드 잠금 (V_2)
+        }    }
 }

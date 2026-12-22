@@ -692,11 +692,11 @@ namespace SideMonitorSwitch
         // 위젯 단추 위 휠 (V_2.9): 모니터 = 밝기 ±5, 소리 = 음량 ±2 (음량을 바꾸면 음소거도 풀린다)
         void MiniWheel(int row, int steps)
         {
-            if (busy || SceneControl.Running || !loaded) return;
-            if (row == 1) { if (volume >= 0) SetLevel(4, volume + steps * 2); return; }
+            if (snap.Busy || snap.Scene || !snap.Loaded) return;
+            if (row == 1) { if (snap.Volume >= 0) SetLevel(4, snap.Volume + steps * 2); return; }
             int side = row == 0 ? 1 : 2, p, b;
-            if (!powers.TryGetValue(side, out p) || p != 1) return;
-            if (!brights.TryGetValue(side, out b) || b < 0) return;
+            if (!snap.Powers.TryGetValue(side, out p) || p != 1) return;
+            if (!snap.Brights.TryGetValue(side, out b) || b < 0) return;
             SetLevel(side, b + steps * 5);
         }
 
@@ -712,8 +712,8 @@ namespace SideMonitorSwitch
         void UpdateMinis()
         {
             if (floating == null) return;
-            bool lockAll = busy || SceneControl.Running || !loaded;
-            string sub = SceneControl.Running ? "장면을 실행하는 중…" : MiniSummary();
+            bool lockAll = snap.Busy || snap.Scene || !snap.Loaded;
+            string sub = snap.Scene ? "장면을 실행하는 중…" : MiniSummary();
             floating.SetData(BuildMiniRows(), sub, lockAll);
             popup.SetData(BuildMiniRows(), sub, lockAll);
         }
@@ -721,11 +721,11 @@ namespace SideMonitorSwitch
         // 미니 창 윗줄은 좁으므로 짧게
         string MiniSummary()
         {
-            if (!loaded) return "상태 확인 중…";
-            if (busy) return "바꾸는 중…";
+            if (!snap.Loaded) return "상태 확인 중…";
+            if (snap.Busy) return "바꾸는 중…";
             int on = 0;
-            foreach (var kv in powers) if (kv.Value == 1) on++;
-            return sides.Count == 0 ? "모니터를 찾지 못했어요" : "모니터 " + on + "/" + sides.Count + "대 켜짐";
+            foreach (var kv in snap.Powers) if (kv.Value == 1) on++;
+            return snap.Sides.Count == 0 ? "모니터를 찾지 못했어요" : "모니터 " + on + "/" + snap.Sides.Count + "대 켜짐";
         }
 
         MiniRow[] BuildMiniRows()
@@ -734,30 +734,30 @@ namespace SideMonitorSwitch
             for (int side = 1; side <= 2; side++)
             {
                 int p = -1, b;
-                bool present = sides.ContainsKey(side);
-                if (present && !powers.TryGetValue(side, out p)) p = -1;
-                bool hasBright = brights.TryGetValue(side, out b) && b >= 0;
+                bool present = snap.Sides.ContainsKey(side);
+                if (present && !snap.Powers.TryGetValue(side, out p)) p = -1;
+                bool hasBright = snap.Brights.TryGetValue(side, out b) && b >= 0;
                 var r = new MiniRow
                 {
                     Glyph = Glyph.Monitor, Name = Names.Monitor(side),
-                    Present = present || !loaded, On = p == 1, Known = p >= 1,
+                    Present = present || !snap.Loaded, On = p == 1, Known = p >= 1,
                     Busy = tiles[side == 1 ? 0 : 2].Busy,
-                    Level = hasBright ? b : -1, LevelOn = loaded && present && p == 1 && hasBright
+                    Level = hasBright ? b : -1, LevelOn = snap.Loaded && present && p == 1 && hasBright
                 };
-                if (!loaded) { r.Status = "확인 중…"; r.StatusColor = Theme.TextFaint; }
+                if (!snap.Loaded) { r.Status = "확인 중…"; r.StatusColor = Theme.TextFaint; }
                 else if (!present) { r.Status = "연결 안 됨"; r.StatusColor = Theme.TextFaint; }
                 else { r.Status = MonitorControl.PowerText(p); r.StatusColor = Theme.StateColor(p); }
                 list[side == 1 ? 0 : 2] = r;
             }
             // 소리: 스위치 켜짐 = 소리 남, 꺼짐 = 음소거
-            bool known = volume >= 0;
+            bool known = snap.Volume >= 0;
             list[1] = new MiniRow
             {
-                Glyph = muted ? Glyph.Mute : Glyph.Volume, Name = "소리", Sound = true,
-                Present = true, On = !muted, Known = known || !loaded,
-                Level = volume, LevelOn = loaded && known,
-                Status = !loaded ? "확인 중…" : !known ? "응답 없음" : muted ? "음소거" : "켜짐 · " + DefaultOutputShort(),
-                StatusColor = !loaded ? Theme.TextFaint : !known ? Theme.Warn : muted ? Theme.Off : Theme.On
+                Glyph = snap.Muted ? Glyph.Mute : Glyph.Volume, Name = "소리", Sound = true,
+                Present = true, On = !snap.Muted, Known = known || !snap.Loaded,
+                Level = snap.Volume, LevelOn = snap.Loaded && known,
+                Status = !snap.Loaded ? "확인 중…" : !known ? "응답 없음" : snap.Muted ? "음소거" : "켜짐 · " + DefaultOutputShort(),
+                StatusColor = !snap.Loaded ? Theme.TextFaint : !known ? Theme.Warn : snap.Muted ? Theme.Off : Theme.On
             };
             return list;
         }

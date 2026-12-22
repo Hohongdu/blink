@@ -85,7 +85,7 @@ namespace SideMonitorSwitch
                 int id = m.WParam.ToInt32();
                 if (id >= 1 && id <= 3)
                 {
-                    if (loaded) MiniToggle(id - 1);   // 상태를 읽기 전에는 무시 (켜짐/꺼짐을 모르고 뒤집지 않게)
+                    if (snap.Loaded) MiniToggle(id - 1);   // 상태를 읽기 전에는 무시 (켜짐/꺼짐을 모르고 뒤집지 않게)
                     return;
                 }
             }

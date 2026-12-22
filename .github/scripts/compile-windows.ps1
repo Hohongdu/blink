@@ -45,3 +45,25 @@ if ($code -ne 0) { throw "컴파일 실패 (exit $code)" }
 $ver = (Get-Item $out).VersionInfo.FileVersion
 "성공: 버전 $ver"
 Remove-Item $out -Force
+
+# 장치 서비스 시험 (V_3.0): 앱 소스 + tests\DeviceTests.cs 를 콘솔 exe 로 묶어 가짜 장치로 돌린다.
+#   실제 모니터 · 소리에는 아무것도 보내지 않는다. 시험 exe 는 임시 폴더에 만든다 (퇴근 시험이 exe 옆에 장면 파일을 쓰므로).
+$testDir = Join-Path ([IO.Path]::GetTempPath()) ('kkambbagi_tests_' + [Guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $testDir | Out-Null
+$testExe = Join-Path $testDir 'DeviceTests.exe'
+"시험 컴파일: tests\DeviceTests.cs"
+Push-Location $root
+try {
+    & $csc /nologo /target:exe /codepage:65001 /warnaserror+ /main:SideMonitorSwitch.DeviceTests `
+        "/out:$testExe" `
+        /r:System.dll /r:System.Core.dll /r:System.Drawing.dll /r:System.Windows.Forms.dll /r:System.Management.dll `
+        $files tests\DeviceTests.cs
+    $code = $LASTEXITCODE
+} finally { Pop-Location }
+if ($code -ne 0) { Remove-Item $testDir -Recurse -Force; throw "시험 컴파일 실패 (exit $code)" }
+
+$prevEnc = [Console]::OutputEncoding
+[Console]::OutputEncoding = New-Object Text.UTF8Encoding($false)   # 시험 결과 한국어가 깨지지 않게
+try { & $testExe; $code = $LASTEXITCODE } finally { [Console]::OutputEncoding = $prevEnc }
+Remove-Item $testDir -Recurse -Force
+if ($code -ne 0) { throw "장치 서비스 시험 실패 (exit $code)" }
