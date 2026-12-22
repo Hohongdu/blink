@@ -17,6 +17,7 @@ namespace SideMonitorSwitch
         public int Bright = 50;
         public bool Respond = true;  // false = DDC 응답 없음
         public bool FailWrite;       // 밝기 쓰기 실패
+        public Action OnWrite;       // 밝기를 쓰는 순간 한 번 부름 (성공 · 실패가 정해지기 전)
         public Action OnRead;        // 밝기를 읽는 순간 한 번 부름 (그 사이 화면에서 새 값이 들어오는 경우를 흉내)
     }
 
@@ -34,6 +35,8 @@ namespace SideMonitorSwitch
         public readonly List<FakeOut> Outs = new List<FakeOut>();
         public string Default = "";
         public bool ThrowOnOutput;
+        public bool ThrowOnList;     // 출력 목록 읽기 예외
+        public bool PartialOutput;   // 기본 출력이 일부만 바뀜: 멀티미디어는 바뀌었지만 결과는 실패
         public readonly List<string> Log = new List<string>();   // 장치에 보낸 쓰기 명령 (순서대로)
 
         public FakeMon AddMon(int side, int power, int bright)
@@ -76,6 +79,7 @@ namespace SideMonitorSwitch
         {
             Log.Add("bright " + m.Side + " " + value);
             var f = Find(m);
+            if (f != null && f.OnWrite != null) { var hook = f.OnWrite; f.OnWrite = null; hook(); }
             if (f == null || f.FailWrite) return false;
             f.Bright = value;
             return true;
@@ -98,14 +102,18 @@ namespace SideMonitorSwitch
             Log.Add("mute " + c.Id + " " + (c.Mute ? 1 : 0));
             return true;
         }
-        public List<AudioDevice> ListOutputs() { return Outs.Select(o => new AudioDevice { Id = o.Id, Name = o.Name, IsDefault = o.Id == Default }).ToList(); }
+        public List<AudioDevice> ListOutputs()
+        {
+            if (ThrowOnList) throw new InvalidOperationException("가짜 목록 예외");
+            return Outs.Select(o => new AudioDevice { Id = o.Id, Name = o.Name, IsDefault = o.Id == Default }).ToList();
+        }
         public bool SetDefaultOutput(string id)
         {
             if (ThrowOnOutput) throw new InvalidOperationException("가짜 장치 예외");
             Log.Add("output " + id);
             if (!Outs.Any(o => o.Id == id)) return false;
             Default = id;
-            return true;
+            return !PartialOutput;
         }
         public bool Hibernate() { Log.Add("hibernate"); return true; }
         public void Pause(int ms) { }
@@ -252,6 +260,35 @@ namespace SideMonitorSwitch
                 Check(Said("왼쪽 모니터 밝기 — 응답이 없어요") && Said("오른쪽 모니터 밝기 60"), "밝기 통일: 실패 · 성공을 각각 알림");
             }
             {
+                // 왼쪽 쓰기가 실패한 뒤 오른쪽을 쓰는 동안 왼쪽을 다시 조절 (CodeRabbit #24)
+                var f = TwoMonitors(); var s = Make(f);
+                f.Mons[1].FailWrite = true;
+                f.Mons[2].OnWrite = delegate { f.Mons[1].FailWrite = false; s.SetLevel(1, 80); };
+                s.SetLevel(1, 60); s.SetLevel(2, 60);
+                s.RunQueued();
+                Check(f.Mons[1].Bright == 80 && s.Snapshot.Brights[1] == 80 && f.Mons[2].Bright == 60, "밝기: 실패한 뒤 다시 조절한 값도 씀");
+            }
+            {
+                // 왼쪽 쓰기가 실패하는 도중에 온 새 값
+                var f = TwoMonitors(); var s = Make(f);
+                f.Mons[1].FailWrite = true;
+                f.Mons[1].OnWrite = delegate { s.SetLevel(1, 80); };
+                s.SetLevel(1, 60);
+                s.RunQueued();
+                Check(Index(f, "bright 1 80") >= 0, "밝기: 실패하는 도중에 온 새 값도 버리지 않음");
+                Check(f.Log.Count(l => l.StartsWith("bright 1 ")) == 2 && s.Snapshot.Brights[1] == 50, "밝기: 계속 실패하면 요청마다 한 번만 쓰고 실제 값으로 돌아감");
+            }
+            {
+                // 왼쪽이 계속 실패하며 다시 조절돼도 오른쪽이 먼저
+                var f = TwoMonitors(); var s = Make(f);
+                f.Mons[1].FailWrite = true;
+                f.Mons[1].OnWrite = delegate { s.SetLevel(1, 80); };
+                s.SetLevel(1, 60); s.SetLevel(2, 60);
+                s.RunQueued();
+                int right = Index(f, "bright 2 60"), retry = Index(f, "bright 1 80");
+                Check(right >= 0 && retry > right, "밝기: 실패한 쪽을 다시 쓰기 전에 다른 대상을 먼저 씀");
+            }
+            {
                 var f = TwoMonitors(); f.Outs[0].Mute = true; var s = Make(f);
                 s.SetLevel(4, 33); s.RunQueued();
                 Check(f.Outs[0].Volume == 33 && !f.Outs[0].Mute && !s.Snapshot.Muted, "음량: 바꾸면 음소거도 풀림 (Windows 음량 키와 같음)");
@@ -299,6 +336,29 @@ namespace SideMonitorSwitch
                 s.RunQueued();
                 Check(res != null && res.Problems.Any(p => p.Contains("찾지 못했어요")), "작업 시작: 저장한 출력이 없으면 문제로 알림");
                 Check(!f.Log.Any(l => l.StartsWith("volume")) && Index(f, "mute spk 0") >= 0, "작업 시작: 그때는 음량은 그대로 · 음소거만 풀기");
+            }
+
+            {
+                // 기본 출력이 일부만 바뀜 (CodeRabbit #23): 멀티미디어 기준으로는 저장한 출력이지만 결과는 실패
+                var f = TwoMonitors(); f.Default = "spk"; f.Outs[0].Mute = true; var s = Make(f);
+                f.PartialOutput = true;
+                var saved = new SceneState { OutputId = "hdmi", OutputName = "HDMI", Volume = 40, Muted = false };
+                SceneResult res = null;
+                s.RunScene(delegate (IDevices d) { return SceneControl.Start(d, saved, delegate (string t) { }); }, delegate (SceneResult r) { res = r; }, false);
+                s.RunQueued();
+                Check(res != null && res.Problems.Any(p => p.Contains("일부만")) && !res.Done.Any(d => d.StartsWith("출력 ")), "작업 시작: 출력이 일부만 바뀌면 성공이 아니라 문제로 알림");
+                Check(Index(f, "volume hdmi 40") >= 0 && !f.Outs[0].Mute, "작업 시작: 그때도 음량 · 음소거는 저장한 출력에 되돌림");
+            }
+            {
+                // 출력 목록을 읽다 예외 (CodeRabbit #23)
+                var f = TwoMonitors(); f.Outs[0].Mute = true; var s = Make(f);
+                f.ThrowOnList = true;
+                var saved = new SceneState { OutputId = "hdmi", OutputName = "HDMI", Volume = 40, Muted = false };
+                SceneResult res = null;
+                s.RunScene(delegate (IDevices d) { return SceneControl.Start(d, saved, delegate (string t) { }); }, delegate (SceneResult r) { res = r; }, false);
+                s.RunQueued();
+                Check(!f.Outs[0].Mute, "작업 시작: 출력 목록 예외가 나도 음소거는 풂");
+                Check(res != null && res.Problems.Count > 0 && !f.Log.Any(l => l.StartsWith("volume")) && !s.Snapshot.Scene, "작업 시작: 그때는 문제로 알리고 음량은 그대로 · 잠금 풀림");
             }
 
             // ---------------- 퇴근 ----------------

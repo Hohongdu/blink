@@ -297,7 +297,7 @@ namespace SideMonitorSwitch
         void WriteLevels()
         {
             var last = new Dictionary<int, int>();   // 이번에 쓴 대상 → 마지막으로 쓴 값
-            var failed = new List<int>();
+            var failed = new HashSet<int>();         // 한 번이라도 쓰기에 실패한 대상
             while (true)
             {
                 int key = -1, want = 0;
@@ -305,9 +305,12 @@ namespace SideMonitorSwitch
                 {
                     foreach (var kv in pending)
                     {
-                        if (failed.Contains(kv.Key) || !InFlight(kv.Key)) continue;
+                        if (!InFlight(kv.Key)) continue;
+                        // 실패했던 대상에 새 값이 와 있으면 다시 쓰되, 응답하는 대상을 먼저 (응답 없는 모니터는 한 번에 1초쯤 걸린다)
+                        bool retry = failed.Contains(kv.Key);
+                        if (key >= 0 && retry) continue;
                         key = kv.Key; want = kv.Value;
-                        break;
+                        if (!retry) break;
                     }
                     if (key < 0) levelsQueued = false;   // 남은 것 없음 → 다음 SetLevel 이 새로 줄을 세운다
                 }
@@ -315,9 +318,11 @@ namespace SideMonitorSwitch
 
                 if (!WriteLevel(key, want))
                 {
-                    // 이 대상만 포기한다. 다른 대상은 계속 쓴다 (교차검증 7 · 9번: 예전에는 하나가 실패하면 남은 대상을 모두 버렸다)
+                    // 이 '값'만 포기한다. 다른 대상은 계속 쓴다 (교차검증 7 · 9번: 예전에는 하나가 실패하면 남은 대상을 모두 버렸다)
+                    // 쓰는 도중이나 실패한 뒤에 새 값이 오면 그 값은 남겨 다시 쓴다. levelsQueued 가 켜져 있어
+                    // SetLevel 이 줄을 새로 세우지 않으므로, 여기서 버리면 화면 숫자만 바뀌고 장치는 그대로였다 (CodeRabbit #24)
                     failed.Add(key);
-                    lock (gate) pending[key] = written[key];
+                    lock (gate) { if (pending[key] == want) pending[key] = written[key]; }
                     last.Remove(key);
                     Say(LevelTitle(key) + " — 응답이 없어요. 다시 시도해 주세요.", Tone.Warn);
                     continue;
