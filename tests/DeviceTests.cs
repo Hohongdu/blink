@@ -36,6 +36,8 @@ namespace SideMonitorSwitch
         public string Default = "";
         public bool ThrowOnOutput;
         public bool ThrowOnList;     // 출력 목록 읽기 예외
+        public Action OnVolume;      // 음량을 쓰는 순간 한 번 부름
+        public bool FailVolume;      // 음량 쓰기 실패
         public bool PartialOutput;   // 기본 출력이 일부만 바뀜: 멀티미디어는 바뀌었지만 결과는 실패
         public readonly List<string> Log = new List<string>();   // 장치에 보낸 쓰기 명령 (순서대로)
 
@@ -88,7 +90,15 @@ namespace SideMonitorSwitch
         public bool SetLaptopBrightness(int value) { Log.Add("bright 3 " + value); Laptop = value; return true; }
 
         public int GetVolume() { var c = Cur; return c == null ? -1 : c.Volume; }
-        public bool SetVolume(int percent) { var c = Cur; Log.Add("volume " + (c == null ? "-" : c.Id) + " " + percent); if (c == null) return false; c.Volume = percent; return true; }
+        public bool SetVolume(int percent)
+        {
+            var c = Cur;
+            Log.Add("volume " + (c == null ? "-" : c.Id) + " " + percent);
+            if (OnVolume != null) { var hook = OnVolume; OnVolume = null; hook(); }
+            if (c == null || FailVolume) return false;
+            c.Volume = percent;
+            return true;
+        }
         public bool TryGetMute(out bool mute) { var c = Cur; mute = c != null && c.Mute; return c != null; }
         public bool SetMute(bool mute) { var c = Cur; Log.Add("mute " + (c == null ? "-" : c.Id) + " " + (mute ? 1 : 0)); if (c == null) return false; c.Mute = mute; return true; }
         public bool ToggleMute(out bool read, out bool muted)
@@ -292,6 +302,77 @@ namespace SideMonitorSwitch
                 var f = TwoMonitors(); f.Outs[0].Mute = true; var s = Make(f);
                 s.SetLevel(4, 33); s.RunQueued();
                 Check(f.Outs[0].Volume == 33 && !f.Outs[0].Mute && !s.Snapshot.Muted, "음량: 바꾸면 음소거도 풀림 (Windows 음량 키와 같음)");
+            }
+
+            {
+                // 음소거 중에 지금과 같은 음량을 고름 (CodeRabbit #24)
+                var f = TwoMonitors(); f.Outs[0].Mute = true; var s = Make(f);
+                s.SetLevel(4, 50); s.RunQueued();
+                Check(!f.Outs[0].Mute && !s.Snapshot.Muted && s.Snapshot.Volume == 50, "음량: 음소거 중 같은 음량을 골라도 실제 음소거가 풀림");
+            }
+            {
+                // 음량 → 음소거 → 음량을 처리하기 전에 연달아 (CodeRabbit #24)
+                var f = TwoMonitors(); var s = Make(f);
+                s.SetLevel(4, 40); s.ToggleMute(); s.SetLevel(4, 60);
+                s.RunQueued();
+                Check(f.Outs[0].Volume == 60 && !f.Outs[0].Mute && !s.Snapshot.Muted && s.Snapshot.Volume == 60, "음량 · 음소거: 음량 → 음소거 → 음량이면 끝에 음소거가 풀려 있음");
+            }
+            {
+                var f = TwoMonitors(); var s = Make(f);
+                s.SetLevel(4, 40); s.ToggleMute();
+                s.RunQueued();
+                Check(f.Outs[0].Volume == 40 && f.Outs[0].Mute && s.Snapshot.Muted && s.Snapshot.Volume == 40, "음량 · 음소거: 음량 → 음소거면 음량을 쓰고 음소거");
+            }
+            {
+                var f = TwoMonitors(); var s = Make(f);
+                s.SetLevel(4, 40); s.ToggleMute(); s.SetLevel(4, 60); s.ToggleMute();
+                s.RunQueued();
+                Check(f.Outs[0].Volume == 60 && f.Outs[0].Mute && s.Snapshot.Muted && s.Snapshot.Volume == 60, "음량 · 음소거: 번갈아 두 번이면 마지막 음소거가 남음");
+            }
+            {
+                // 음소거 뒤의 음량은 그 뒤에 부른 장면보다 먼저 써야 한다 (퇴근 뒤에 쓰면 음소거가 풀린다)
+                var f = TwoMonitors(); var s = Make(f);
+                s.SetLevel(4, 40); s.ToggleMute(); s.SetLevel(4, 60);
+                s.RunScene(delegate (IDevices d) { d.SetMute(true); return new SceneResult(); }, delegate (SceneResult r) { }, false);
+                s.RunQueued();
+                Check(f.Outs[0].Volume == 60 && f.Outs[0].Mute && s.Snapshot.Muted, "음량 · 음소거: 뒤이은 장면(퇴근)의 음소거를 풀지 않음");
+            }
+            {
+                // 음소거를 기다리는 음량이 있어도 밝기는 그대로 씀
+                var f = TwoMonitors(); var s = Make(f);
+                s.SetLevel(1, 20); s.ToggleMute(); s.SetLevel(4, 60); s.SetLevel(2, 30);
+                s.RunQueued();
+                Check(f.Mons[1].Bright == 20 && f.Mons[2].Bright == 30 && f.Outs[0].Volume == 60 && !f.Outs[0].Mute, "음량 · 음소거: 섞인 밝기 요청도 모두 반영");
+            }
+            {
+                // 음소거가 먼저 쓰는 음량이 실패해도 화면은 실제 값으로
+                var f = TwoMonitors(); var s = Make(f);
+                f.FailVolume = true;
+                s.SetLevel(4, 40); s.ToggleMute();
+                s.RunQueued();
+                Check(s.Snapshot.Volume == 50 && Said("음량 — 응답이 없어요") && f.Outs[0].Mute && s.Snapshot.Muted, "음량 · 음소거: 음량 쓰기가 실패하면 알리고 실제 값으로 돌아감");
+            }
+            {
+                // 쓰기가 실패하는 도중에 같은 값을 다시 고름 (CodeRabbit #24)
+                var f = TwoMonitors(); var s = Make(f);
+                f.Mons[1].FailWrite = true;
+                f.Mons[1].OnWrite = delegate { s.SetLevel(1, 60); f.Mons[1].OnWrite = delegate { f.Mons[1].FailWrite = false; }; };
+                s.SetLevel(1, 60);
+                s.RunQueued();
+                Check(f.Mons[1].Bright == 60 && s.Snapshot.Brights[1] == 60, "밝기: 실패하는 도중에 같은 값을 다시 골라도 다시 씀");
+            }
+            {
+                var f = TwoMonitors(); var s = Make(f);
+                f.FailVolume = true;
+                f.OnVolume = delegate { s.SetLevel(4, 60); f.OnVolume = delegate { f.FailVolume = false; }; };
+                s.SetLevel(4, 60);
+                s.RunQueued();
+                Check(f.Outs[0].Volume == 60 && s.Snapshot.Volume == 60, "음량: 실패하는 도중에 같은 값을 다시 골라도 다시 씀");
+            }
+            {
+                var f = TwoMonitors(); var s = Make(f);
+                s.SetLevel(1, 50); s.RunQueued();
+                Check(!f.Log.Any(l => l.StartsWith("bright")), "밝기: 이미 그 값이면 모니터에 명령을 보내지 않음");
             }
 
             // ---------------- 출력 장치 · 예외 ----------------

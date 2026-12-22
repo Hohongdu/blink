@@ -61,9 +61,12 @@ namespace SideMonitorSwitch
         readonly object gate = new object();
 
         DeviceSnapshot snap = DeviceSnapshot.Empty;
-        // 밝기 · 음량: 대상(1 · 2 · 3 · 4)마다 보낼 값 / 이미 쓴 값. 둘이 다르면 쓰는 중
+        // 밝기 · 음량: 대상(1 · 2 · 3 · 4)마다 보낼 값 / 이미 쓴 값 / 아직 처리하지 않은 요청이 있는가.
+        // 값이 다른지로 '요청이 있음' 을 정하면 같은 값을 다시 고른 것을 놓친다 → 요청 표시를 따로 둔다 (CodeRabbit #24)
         readonly Dictionary<int, int> pending = new Dictionary<int, int>();
         readonly Dictionary<int, int> written = new Dictionary<int, int>();
+        readonly HashSet<int> asked = new HashSet<int>();
+        int mutesQueued;   // 줄 서 있는 음소거 뒤집기 수. 0 이 아니면 asked 의 음량은 그 음소거보다 나중에 온 것
         bool levelsQueued, refreshQueued;
         System.Threading.Timer later;
 
@@ -113,6 +116,7 @@ namespace SideMonitorSwitch
                 lock (gate)
                 {
                     levelsQueued = false;
+                    asked.Clear();
                     foreach (var k in new List<int>(pending.Keys)) { int w; if (written.TryGetValue(k, out w)) pending[k] = w; }
                 }
                 Update(delegate (DeviceSnapshot s) { s.Busy = false; s.BusyKey = 0; s.Scene = false; });
@@ -182,12 +186,6 @@ namespace SideMonitorSwitch
             }
         }
 
-        bool InFlight(int key)
-        {
-            int p, w;
-            return pending.TryGetValue(key, out p) && written.TryGetValue(key, out w) && p != w;
-        }
-
         // 작업 스레드에서
         void ReadAll()
         {
@@ -221,13 +219,13 @@ namespace SideMonitorSwitch
                 for (int key = 1; key <= 3; key++)
                 {
                     int v;
-                    if (InFlight(key)) { if (n.Brights.TryGetValue(key, out v)) nb[key] = v; continue; }
+                    if (asked.Contains(key)) { if (n.Brights.TryGetValue(key, out v)) nb[key] = v; continue; }
                     bool has = br.TryGetValue(key, out v);
                     if (has) nb[key] = v;
                     pending[key] = written[key] = has ? v : -1;
                 }
                 n.Brights = nb;
-                if (!InFlight(4))
+                if (!asked.Contains(4))
                 {
                     n.Volume = vol;
                     n.Muted = mute;
@@ -258,6 +256,7 @@ namespace SideMonitorSwitch
                 if ((key == 1 || key == 2) && !snap.Sides.ContainsKey(key)) return false;
                 if (!written.ContainsKey(key)) written[key] = snap.Level(key);
                 pending[key] = v;
+                asked.Add(key);
                 var n = snap.Copy();
                 StoreLevel(n, key, v);
                 Publish(n);
@@ -301,28 +300,37 @@ namespace SideMonitorSwitch
             while (true)
             {
                 int key = -1, want = 0;
+                bool same = false;
                 lock (gate)
                 {
-                    foreach (var kv in pending)
+                    foreach (int k in asked)
                     {
-                        if (!InFlight(kv.Key)) continue;
-                        // 실패했던 대상에 새 값이 와 있으면 다시 쓰되, 응답하는 대상을 먼저 (응답 없는 모니터는 한 번에 1초쯤 걸린다)
-                        bool retry = failed.Contains(kv.Key);
+                        if (k == 4 && mutesQueued > 0) continue;   // 줄 서 있는 음소거보다 나중에 온 음량 → ToggleMute 가 뒤집은 다음에 쓴다
+                        // 실패했던 대상에 새 요청이 와 있으면 다시 쓰되, 응답하는 대상을 먼저 (응답 없는 모니터는 한 번에 1초쯤 걸린다)
+                        bool retry = failed.Contains(k);
                         if (key >= 0 && retry) continue;
-                        key = kv.Key; want = kv.Value;
+                        key = k;
                         if (!retry) break;
                     }
                     if (key < 0) levelsQueued = false;   // 남은 것 없음 → 다음 SetLevel 이 새로 줄을 세운다
+                    else
+                    {
+                        asked.Remove(key);   // 이제부터 온 요청은 값이 같아도 새 요청
+                        want = pending[key];
+                        // 이미 그 밝기면 DDC 명령을 아낀다. 음량은 같은 값이어도 쓴다: 음소거를 푸는 일이 함께 있다
+                        same = key != 4 && !failed.Contains(key) && want == written[key];
+                    }
                 }
                 if (key < 0) break;
+                if (same) continue;
 
                 if (!WriteLevel(key, want))
                 {
                     // 이 '값'만 포기한다. 다른 대상은 계속 쓴다 (교차검증 7 · 9번: 예전에는 하나가 실패하면 남은 대상을 모두 버렸다)
-                    // 쓰는 도중이나 실패한 뒤에 새 값이 오면 그 값은 남겨 다시 쓴다. levelsQueued 가 켜져 있어
+                    // 쓰는 도중이나 실패한 뒤에 새 요청이 오면 (같은 값이어도) 남겨 다시 쓴다. levelsQueued 가 켜져 있어
                     // SetLevel 이 줄을 새로 세우지 않으므로, 여기서 버리면 화면 숫자만 바뀌고 장치는 그대로였다 (CodeRabbit #24)
                     failed.Add(key);
-                    lock (gate) { if (pending[key] == want) pending[key] = written[key]; }
+                    lock (gate) { if (!asked.Contains(key)) pending[key] = written[key]; }
                     last.Remove(key);
                     Say(LevelTitle(key) + " — 응답이 없어요. 다시 시도해 주세요.", Tone.Warn);
                     continue;
@@ -350,7 +358,7 @@ namespace SideMonitorSwitch
                 // '그 사이 새 값이 왔나' 확인과 덮어쓰기를 한 잠금 안에서: 따로 잡으면 그 틈에 들어온 SetLevel 값을 final 로 덮어 잃는다
                 lock (gate)
                 {
-                    more = InFlight(key);
+                    more = asked.Contains(key);
                     if (!more)
                     {
                         pending[key] = written[key] = final;
@@ -403,20 +411,48 @@ namespace SideMonitorSwitch
         // ---------------- 소리 ----------------
 
         // 화면에 남은 값이 아니라 지금 읽은 음소거를 뒤집는다 (V_2.19). 차례로 실행되므로 빠르게 두 번 누르면 두 번 뒤집힌다.
+        // 음량을 쓰면 음소거가 풀리므로 음량과 누른 순서를 지킨다 (CodeRabbit #24): 앞서 온 음량은 여기로 가져와 먼저 쓰고,
+        // 나중에 온 음량은 WriteLevels 가 건너뛰었다가 뒤집은 다음에 쓴다.
         public bool ToggleMute()
         {
-            lock (gate) { if (snap.Busy || snap.Scene || snap.Volume < 0) return false; }
+            int before = -1;   // 이 음소거보다 먼저 온, 아직 쓰지 않은 음량
+            lock (gate)
+            {
+                if (snap.Busy || snap.Scene || snap.Volume < 0) return false;
+                if (asked.Remove(4)) before = pending[4];
+                mutesQueued++;
+            }
             Enqueue(delegate
             {
+                lock (gate) mutesQueued--;
+                bool volumeOk = before < 0 || WriteLevel(4, before);
+                lock (gate)
+                {
+                    if (before >= 0 && volumeOk) written[4] = before;
+                    if (before >= 0 && !asked.Contains(4)) pending[4] = written[4];
+                }
+                if (!volumeOk) Say(LevelTitle(4) + " — 응답이 없어요. 다시 시도해 주세요.", Tone.Warn);
+
                 bool cached;
                 lock (gate) cached = snap.Muted;
                 // 읽기와 쓰기를 같은 장치 하나에서 (그 사이 기본 출력이 바뀌어도 다른 장치에 쓰지 않게)
                 bool read, now;
                 bool ok = dev.ToggleMute(out read, out now);
                 if (!read) { now = !cached; ok = dev.SetMute(now); }   // 못 읽었을 때만 화면 값을 믿는다
-                if (ok || read) Update(delegate (DeviceSnapshot s) { s.Muted = now; });   // 바꾸지 못했어도 방금 읽은 상태는 맞다
+                if (ok || read) Update(delegate (DeviceSnapshot s)   // 바꾸지 못했어도 방금 읽은 상태는 맞다
+                {
+                    if (asked.Contains(4)) return;                   // 뒤에 온 음량이 곧 음소거를 푼다 → 화면은 그 값 그대로
+                    s.Muted = now;
+                    if (before >= 0 && volumeOk) s.Volume = before;
+                });
                 if (ok) Say(now ? "음소거했어요" : "✓  음소거를 풀었어요", Tone.Sound);
                 else Say("음소거를 바꾸지 못했어요", Tone.Warn);
+
+                if (!volumeOk) ReadAll();
+                // 기다리던 음량은 줄 끝에 다시 세우지 않고 여기서 쓴다: 그 사이 퇴근이 줄을 섰다면 퇴근 뒤에 음소거를 풀게 된다
+                bool waiting;
+                lock (gate) waiting = mutesQueued == 0 && asked.Contains(4);
+                if (waiting) WriteLevels();
             });
             return true;
         }
