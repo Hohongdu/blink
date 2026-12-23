@@ -32,8 +32,9 @@ namespace SideMonitorSwitch
         bool SetDefaultOutput(string id);
 
         // 바깥에서 소리가 바뀌면 알림 (V_3.1). 알림은 아무 스레드에서나 올 수 있다. 다시 부르면 처음부터 새로 듣는다.
+        // 듣기 시작한 뒤와 기본 출력이 바뀐 뒤에는 FollowDefaultOutput 을 불러야 그 출력의 음량 알림이 온다.
         void WatchSound(Action volumeChanged, Action outputsChanged);
-        void FollowDefaultOutput();   // 기본 출력이 바뀐 뒤: 음량 알림을 새 기본 출력에서 듣는다
+        bool FollowDefaultOutput();   // false = 기본 출력은 있는데 아직 듣지 못함 (막 바뀐 순간) → 조금 뒤 다시
         void StopWatching();
 
         bool Hibernate();          // 최대 절전 (깨어나면 돌아온다)
@@ -70,7 +71,7 @@ namespace SideMonitorSwitch
             watcher = new AudioControl.Watcher(volumeChanged, outputsChanged);
         }
 
-        public void FollowDefaultOutput() { if (watcher != null) watcher.Follow(); }
+        public bool FollowDefaultOutput() { return watcher != null && watcher.Follow(); }
 
         public void StopWatching()
         {

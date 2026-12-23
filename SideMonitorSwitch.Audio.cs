@@ -18,6 +18,7 @@ namespace SideMonitorSwitch
         const int eRender = 0;
         const int DEVICE_STATE_ACTIVE = 1;
         const int CLSCTX_ALL = 23;
+        const int E_NOTFOUND = unchecked((int)0x80070490);   // 기본 출력이 없음 (출력 장치가 하나도 없을 때)
         // 역할: 0 = 일반(eConsole), 1 = 멀티미디어, 2 = 통화. 출력 변경은 앞의 두 가지를 함께 바꾼다.
         const int eConsole = 0, eMultimedia = 1;
 
@@ -167,31 +168,33 @@ namespace SideMonitorSwitch
                     Check(en.RegisterEndpointNotificationCallback(deviceEvents));
                 }
                 catch { Marshal.ReleaseComObject(en); throw; }
-                Follow();
             }
 
             // 지금 듣고 있는 출력 장치 (없으면 null)
             public string DeviceId { get { return volId; } }
 
-            // 지금 기본 출력의 음량을 듣는다. 이미 그 장치면 그대로 둔다.
-            public void Follow()
+            // 지금 기본 출력의 음량을 듣는다. 이미 그 장치면 그대로 둔다. (만든 뒤 한 번 부른다)
+            // 돌려주는 값: 듣고 있거나 들을 출력이 없으면 true, 출력은 있는데 듣지 못하면 false → 부른 쪽이 조금 뒤 다시 부른다.
+            public bool Follow()
             {
                 IMMDevice dev = null;
                 object o = null;
                 try
                 {
                     string id = null;
-                    if (en.GetDefaultAudioEndpoint(eRender, eMultimedia, out dev) == 0 && dev != null) dev.GetId(out id);
-                    if (id == volId) return;
+                    int hr = en.GetDefaultAudioEndpoint(eRender, eMultimedia, out dev);
+                    if (hr == 0 && dev != null) dev.GetId(out id);
+                    if (id != null && id == volId) return true;
                     Leave();
-                    if (id == null) return;
+                    if (id == null) return hr == E_NOTFOUND;
                     Guid iid = IID_IAudioEndpointVolume;
-                    if (dev.Activate(ref iid, CLSCTX_ALL, IntPtr.Zero, out o) != 0 || o == null) return;
+                    if (dev.Activate(ref iid, CLSCTX_ALL, IntPtr.Zero, out o) != 0 || o == null) return false;
                     var v = (IAudioEndpointVolume)o;
-                    if (v.RegisterControlChangeNotify(volumeEvents) != 0) return;
+                    if (v.RegisterControlChangeNotify(volumeEvents) != 0) return false;
                     vol = v;
                     volId = id;
                     o = null;   // 듣는 동안 갖고 있는다
+                    return true;
                 }
                 finally
                 {

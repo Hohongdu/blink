@@ -41,7 +41,9 @@ namespace SideMonitorSwitch
         public bool ThrowOnVolume;   // 음량 쓰기 예외
         public Action VolumeNote, OutputsNote;   // 듣고 있는 알림 (null = 듣지 않음)
         public string Heard;         // 음량 알림을 듣고 있는 출력
-        public int Watches, VolumeReads, PowerReads;
+        public int Watches, VolumeReads, PowerReads, Follows;
+        public int FailWatches, FailFollows, FailReads;   // 앞으로 이만큼 실패
+        public bool FailMuteRead;
         public bool PartialOutput;   // 기본 출력이 일부만 바뀜: 멀티미디어는 바뀌었지만 결과는 실패
         public readonly List<string> Log = new List<string>();   // 장치에 보낸 쓰기 명령 (순서대로)
 
@@ -101,11 +103,22 @@ namespace SideMonitorSwitch
             if (Heard == id && VolumeNote != null) VolumeNote();
         }
         public void OutsideOutput(string id) { Default = id; if (OutputsNote != null) OutputsNote(); }
-        public void WatchSound(Action volumeChanged, Action outputsChanged) { Watches++; VolumeNote = volumeChanged; OutputsNote = outputsChanged; Heard = Default; }
-        public void FollowDefaultOutput() { Heard = Default; }
+        public void WatchSound(Action volumeChanged, Action outputsChanged) 
+        {
+            StopWatching();
+            if (FailWatches > 0) { FailWatches--; throw new InvalidOperationException("가짜 알림 등록 예외"); }
+            Watches++; VolumeNote = volumeChanged; OutputsNote = outputsChanged;
+        }
+        public bool FollowDefaultOutput()
+        {
+            Follows++;
+            if (FailFollows > 0) { FailFollows--; Heard = null; return false; }
+            Heard = Default;
+            return true;
+        }
         public void StopWatching() { VolumeNote = null; OutputsNote = null; Heard = null; }
 
-        public int GetVolume() { VolumeReads++; var c = Cur; return c == null ? -1 : c.Volume; }
+        public int GetVolume() { VolumeReads++; if (FailReads > 0) { FailReads--; return -1; } var c = Cur; return c == null ? -1 : c.Volume; }
         public bool SetVolume(int percent)
         {
             var c = Cur;
@@ -116,7 +129,7 @@ namespace SideMonitorSwitch
             c.Volume = percent;
             return true;
         }
-        public bool TryGetMute(out bool mute) { var c = Cur; mute = c != null && c.Mute; return c != null; }
+        public bool TryGetMute(out bool mute) { if (FailMuteRead) { mute = false; return false; } var c = Cur; mute = c != null && c.Mute; return c != null; }
         public bool SetMute(bool mute) { var c = Cur; Log.Add("mute " + (c == null ? "-" : c.Id) + " " + (mute ? 1 : 0)); if (c == null) return false; c.Mute = mute; return true; }
         public bool ToggleMute(out bool read, out bool muted)
         {
@@ -169,6 +182,12 @@ namespace SideMonitorSwitch
         }
 
         static bool Said(string part) { return messages.Any(m => m.Contains(part)); }
+        // 다시 시도 타이머가 줄을 세우면 실행하며, cond 가 될 때까지 (길어도 2초) 기다린다
+        static bool Until(DeviceService s, Func<bool> cond)
+        {
+            for (int i = 0; i < 200 && !cond(); i++) { System.Threading.Thread.Sleep(10); s.RunQueued(); }
+            return cond();
+        }
         static int Index(FakeDevices f, string entry) { return f.Log.IndexOf(entry); }
 
         static FakeDevices TwoMonitors()
@@ -524,6 +543,74 @@ namespace SideMonitorSwitch
                 s.Watch(); s.RunQueued();
                 f.Default = "none"; f.OutsideVolume("hdmi", 12, false); s.RunQueued();
                 Check(s.Snapshot.Volume == 50, "알림: 음량을 읽지 못하면 화면 값을 그대로 둠");
+            }
+            // ---- 출력이 바뀌는 순간의 실패 (CodeRabbit #25) ----
+            {
+                var f = TwoMonitors(); var s = Make(f); s.SoundRetryMs = 20;
+                s.Watch(); s.RunQueued();
+                f.FailFollows = 2;
+                f.OutsideOutput("spk"); s.RunQueued();
+                Check(f.Heard == null && s.Snapshot.Volume == 30, "듣기 실패: 읽기는 됐지만 새 출력을 듣지 못한 상태");
+                Check(Until(s, delegate { return f.Heard == "spk"; }), "듣기 실패: 조금 뒤 다시 시도해 새 출력을 들음");
+                f.OutsideVolume("spk", 66, false); s.RunQueued();
+                Check(s.Snapshot.Volume == 66, "듣기 실패: 그 뒤로 음량을 따라감");
+            }
+            {
+                var f = TwoMonitors(); f.Outs[0].Mute = true; var s = Make(f); s.SoundRetryMs = 20;
+                s.Watch(); s.RunQueued();
+                f.FailReads = 2;
+                f.OutsideOutput("spk"); s.RunQueued();
+                Check(s.Snapshot.Volume == 50 && s.Snapshot.Muted, "읽기 실패: 음량 · 음소거를 '없음' 으로 바꾸지 않고 그대로 둠");
+                Check(s.Snapshot.Outputs.Single(o => o.IsDefault).Id == "spk", "읽기 실패: 읽은 출력 목록은 반영");
+                Check(Until(s, delegate { return s.Snapshot.Volume == 30 && !s.Snapshot.Muted; }), "읽기 실패: 조금 뒤 새 출력의 값");
+            }
+            {
+                var f = TwoMonitors(); f.Outs[0].Mute = true; var s = Make(f); s.SoundRetryMs = 20;
+                f.FailMuteRead = true; f.Outs[0].Volume = 45;
+                s.Refresh(); s.RunQueued();
+                Check(s.Snapshot.Muted, "읽기 실패: 음소거만 못 읽어도 '풀림' 으로 바꾸지 않음 (새로 고침)");
+                f.FailMuteRead = false; f.ThrowOnList = true;
+                s.Refresh(); s.RunQueued();
+                Check(s.Snapshot.Outputs.Count == 2 && s.Snapshot.Volume == 45, "읽기 실패: 목록만 못 읽으면 목록을 비우지 않고 음량은 반영");
+            }
+            {
+                // 소리 서비스가 아예 멈춤: 정해진 횟수만 시도하고 '모름' 으로 표시, 살아난 뒤 F5 로 돌아온다
+                var f = TwoMonitors(); var s = Make(f); s.SoundRetryMs = 5;
+                s.Watch(); s.RunQueued();
+                f.FailReads = int.MaxValue; f.ThrowOnList = true; f.FailFollows = int.MaxValue;
+                int reads = f.VolumeReads;
+                f.OutputsNote();
+                Check(Until(s, delegate { return s.Snapshot.Volume == -1 && s.Snapshot.Outputs.Count == 0; }), "계속 실패: 다시 시도를 다 쓰면 '모름' 으로 표시");
+                System.Threading.Thread.Sleep(100); s.RunQueued();
+                Check(f.VolumeReads - reads == 1 + DeviceService.MaxSoundTries, "계속 실패: 처음 한 번 + 정해진 횟수만 읽음");
+                f.FailReads = 0; f.ThrowOnList = false; f.FailFollows = 0;
+                s.Refresh(); s.RunQueued();
+                Check(f.Heard == "hdmi" && s.Snapshot.Volume == 50 && s.Snapshot.Outputs.Count == 2, "계속 실패: 살아난 뒤 새로 고치면 값도 알림도 돌아옴");
+            }
+            {
+                // 출력 장치가 정말 하나도 없음 → 실패가 아니라 맞는 값
+                var f = TwoMonitors(); var s = Make(f); s.SoundRetryMs = 5;
+                s.Watch(); s.RunQueued();
+                f.Outs.Clear(); f.OutsideOutput(""); s.RunQueued();
+                int reads = f.VolumeReads;
+                System.Threading.Thread.Sleep(60); s.RunQueued();
+                Check(s.Snapshot.Volume == -1 && s.Snapshot.Outputs.Count == 0 && f.VolumeReads == reads, "출력 없음: 바로 '없음' 으로 표시하고 다시 시도하지 않음");
+            }
+            {
+                var f = TwoMonitors(); var s = Make(f); s.SoundRetryMs = 20; s.AgainMs = 60000;
+                s.Watch(); s.RunQueued();
+                f.FailWatches = 2;
+                s.Resumed(); s.RunQueued();
+                Check(Until(s, delegate { return f.Watches == 2 && f.Heard == "hdmi"; }), "절전 복귀: 알림 등록이 실패해도 다시 시도해 들음");
+                s.Dispose();
+            }
+            {
+                // 끝낸 뒤에는 타이머를 만들지 않는다
+                var f = TwoMonitors(); var s = Make(f);
+                s.Dispose();
+                s.RefreshLater(10); s.DisplaysChanged(); f.FailReads = 1; s.Refresh();
+                bool none = new[] { "later", "settle", "soundTimer" }.All(name => typeof(DeviceService).GetField(name, BindingFlags.NonPublic | BindingFlags.Instance).GetValue(s) == null);
+                Check(none, "끝내기: 끝낸 뒤에는 타이머를 새로 만들지 않음");
             }
             {
                 // 화면 구성 알림이 잇달아 옴 → 잠잠해진 뒤 한 번, 조금 뒤 한 번 더
