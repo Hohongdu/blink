@@ -20,7 +20,7 @@ Windows 판 파일 나눔:
 | `SideMonitorSwitch.cs` | 진입점 · 버전(AssemblyVersion) · DDC/CI · WMI 밝기 · 모니터 찾기(`EnumMonitors` · `SidesFrom`) |
 | `.Ui.cs` | `Theme`(색 · 밝게/어둡게) · 대시보드 큰 창 · 타일 · 메뉴 렌더러 |
 | `.Controls.cs` | 직접 그린 단추 · 체크 · 선택 막대 · −/+ 조절기 · 어두운 말풍선 |
-| `.Mini.cs` | 미니 위젯 · 트레이 팝업 · 가장자리 자동 숨김 · `MiniSettings`(레지스트리) |
+| `.Mini.cs` | 미니 위젯 · 트레이 팝업 · `MiniSettings`(레지스트리) |
 | `.Tray.cs` | 트레이 아이콘 · 메뉴 · Copilot 키 퇴근 카운트다운 |
 | `.Scene.cs` | 퇴근(저장 → 모니터 끄기 → 음소거 → 최대 절전) · 작업 시작(되돌리기) |
 | `.Schedule.cs` | 시간대 자동 밝기 |

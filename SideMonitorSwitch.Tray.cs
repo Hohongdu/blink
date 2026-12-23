@@ -413,7 +413,11 @@ namespace SideMonitorSwitch
             devices.Resumed();
         }
 
-        void OnDisplaySettingsChanged(object sender, EventArgs e) { devices.DisplaysChanged(); }
+        void OnDisplaySettingsChanged(object sender, EventArgs e)
+        {
+            devices.DisplaysChanged();
+            OnUi(delegate { if (floating != null) floating.PlaceAgain(); });   // 위젯이 화면 밖에 남지 않게 (V_3.2)
+        }
 
         // 잠근 동안 바뀐 것(모니터가 스스로 대기로 간 것 등)을 돌아오자마자 보여 준다
         void OnSessionSwitch(object sender, SessionSwitchEventArgs e)
