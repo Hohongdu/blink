@@ -22,6 +22,9 @@ namespace SideMonitorSwitch
         const int eConsole = 0, eMultimedia = 1;
 
         static readonly Guid IID_IAudioEndpointVolume = new Guid("5CDF2C82-841E-4546-9722-0CF74078229A");
+        // 깜빡이가 음량 · 음소거를 쓸 때 붙이는 꼬리표 (V_3.1). 알림에 이 값이 있으면 내가 바꾼 것이라 다시 읽지 않는다.
+        // 실행할 때마다 새로 만든다 → 명령줄 '깜빡이.exe vol' 은 다른 프로세스라 바깥 변경으로 알아본다.
+        static readonly Guid OwnChange = Guid.NewGuid();
         static PROPERTYKEY PKEY_Device_FriendlyName = new PROPERTYKEY(new Guid("a45c254e-df1c-4efd-8020-67d146a850e0"), 14);
 
         // ---------- 공개 기능 ----------
@@ -73,7 +76,7 @@ namespace SideMonitorSwitch
             float level = Math.Max(0, Math.Min(100, percent)) / 100f;
             WithDefaultVolume(delegate (IAudioEndpointVolume v)
             {
-                Guid ctx = Guid.Empty;
+                Guid ctx = OwnChange;
                 ok = v.SetMasterVolumeLevelScalar(level, ref ctx) >= 0;   // S_FALSE(같은 값)도 성공
             });
             return ok;
@@ -107,7 +110,7 @@ namespace SideMonitorSwitch
                 if (v.GetMute(out m) != 0) return;
                 gotIt = true;
                 state = m;
-                Guid ctx = Guid.Empty;
+                Guid ctx = OwnChange;
                 if (v.SetMute(!m, ref ctx) >= 0) { wrote = true; state = !m; }
             });
             read = gotIt;
@@ -119,7 +122,7 @@ namespace SideMonitorSwitch
         {
             bool ok = false;
             // 이미 그 상태면 Windows 가 S_FALSE(1, '바뀐 것 없음')를 돌려준다 → 실패가 아니라 성공 (V_1.7)
-            WithDefaultVolume(delegate (IAudioEndpointVolume v) { Guid ctx = Guid.Empty; ok = v.SetMute(mute, ref ctx) >= 0; });
+            WithDefaultVolume(delegate (IAudioEndpointVolume v) { Guid ctx = OwnChange; ok = v.SetMute(mute, ref ctx) >= 0; });
             return ok;
         }
 
@@ -137,6 +140,112 @@ namespace SideMonitorSwitch
             }
             catch { return false; }
             finally { if (obj != null) Marshal.ReleaseComObject(obj); }
+        }
+
+        // ---------- 바뀜 알림 (V_3.1) ----------
+
+        // 바깥(Windows 음량 키 · 설정 · 다른 앱)에서 소리가 바뀌면 알려 준다.
+        //   volumeChanged  = 기본 출력의 음량 · 음소거가 바뀜 (내가 바꾼 것은 빼고)
+        //   outputsChanged = 기본 출력이 바뀌었거나 출력 장치가 생기고 사라짐 → 받은 쪽은 Follow() 로 새 기본 출력을 따라간다
+        // 두 알림은 Windows 의 다른 스레드에서 온다. 그 안에서 기다리거나 Core Audio 를 부르면 멈출 수 있으므로
+        // '다시 읽기' 를 줄 세우는 일만 해야 한다. 만들기 · Follow · Dispose 는 장치 서비스의 작업 스레드 하나에서만 부른다.
+        public sealed class Watcher : IDisposable
+        {
+            readonly IMMDeviceEnumerator en;
+            readonly DeviceEvents deviceEvents;
+            readonly VolumeEvents volumeEvents;
+            IAudioEndpointVolume vol;    // 지금 듣고 있는 출력
+            string volId;
+
+            public Watcher(Action volumeChanged, Action outputsChanged)
+            {
+                deviceEvents = new DeviceEvents(outputsChanged);
+                volumeEvents = new VolumeEvents(volumeChanged);
+                en = CreateEnumerator();
+                try
+                {
+                    Check(en.RegisterEndpointNotificationCallback(deviceEvents));
+                }
+                catch { Marshal.ReleaseComObject(en); throw; }
+                Follow();
+            }
+
+            // 지금 듣고 있는 출력 장치 (없으면 null)
+            public string DeviceId { get { return volId; } }
+
+            // 지금 기본 출력의 음량을 듣는다. 이미 그 장치면 그대로 둔다.
+            public void Follow()
+            {
+                IMMDevice dev = null;
+                object o = null;
+                try
+                {
+                    string id = null;
+                    if (en.GetDefaultAudioEndpoint(eRender, eMultimedia, out dev) == 0 && dev != null) dev.GetId(out id);
+                    if (id == volId) return;
+                    Leave();
+                    if (id == null) return;
+                    Guid iid = IID_IAudioEndpointVolume;
+                    if (dev.Activate(ref iid, CLSCTX_ALL, IntPtr.Zero, out o) != 0 || o == null) return;
+                    var v = (IAudioEndpointVolume)o;
+                    if (v.RegisterControlChangeNotify(volumeEvents) != 0) return;
+                    vol = v;
+                    volId = id;
+                    o = null;   // 듣는 동안 갖고 있는다
+                }
+                finally
+                {
+                    if (o != null) Marshal.ReleaseComObject(o);
+                    if (dev != null) Marshal.ReleaseComObject(dev);
+                }
+            }
+
+            void Leave()
+            {
+                if (vol == null) return;
+                try { vol.UnregisterControlChangeNotify(volumeEvents); } catch { }   // 뽑힌 장치면 실패할 수 있다
+                Marshal.ReleaseComObject(vol);
+                vol = null;
+                volId = null;
+            }
+
+            public void Dispose()
+            {
+                Leave();
+                try { en.UnregisterEndpointNotificationCallback(deviceEvents); } catch { }
+                Marshal.ReleaseComObject(en);
+            }
+        }
+
+        // 알림 안에서 예외가 나가면 Windows 쪽으로 새어 나간다 → 모두 여기서 막는다
+        static int Raise(Action a) { try { a(); } catch { } return 0; }
+
+        sealed class VolumeEvents : IAudioEndpointVolumeCallback
+        {
+            readonly Action changed;
+            public VolumeEvents(Action changed) { this.changed = changed; }
+
+            // data = AUDIO_VOLUME_NOTIFICATION_DATA: 맨 앞 16바이트가 바꾼 쪽의 꼬리표(guidEventContext)
+            public int OnNotify(IntPtr data)
+            {
+                return Raise(delegate
+                {
+                    if (data != IntPtr.Zero && (Guid)Marshal.PtrToStructure(data, typeof(Guid)) == OwnChange) return;
+                    changed();
+                });
+            }
+        }
+
+        sealed class DeviceEvents : IMMNotificationClient
+        {
+            readonly Action changed;
+            public DeviceEvents(Action changed) { this.changed = changed; }
+
+            public int OnDeviceStateChanged(string id, int state) { return Raise(changed); }
+            public int OnDeviceAdded(string id) { return Raise(changed); }
+            public int OnDeviceRemoved(string id) { return Raise(changed); }
+            public int OnDefaultDeviceChanged(int flow, int role, string id) { return flow == eRender ? Raise(changed) : 0; }
+            public int OnPropertyValueChanged(string id, PROPERTYKEY key) { return 0; }   // 자주 오고 볼 것이 없다
         }
 
         // ---------- 내부 ----------
@@ -214,8 +323,25 @@ namespace SideMonitorSwitch
             [PreserveSig] int EnumAudioEndpoints(int dataFlow, int stateMask, out IMMDeviceCollection devices);
             [PreserveSig] int GetDefaultAudioEndpoint(int dataFlow, int role, out IMMDevice endpoint);
             [PreserveSig] int GetDevice([MarshalAs(UnmanagedType.LPWStr)] string id, out IMMDevice device);
-            [PreserveSig] int RegisterEndpointNotificationCallback(IntPtr client);
-            [PreserveSig] int UnregisterEndpointNotificationCallback(IntPtr client);
+            [PreserveSig] int RegisterEndpointNotificationCallback(IMMNotificationClient client);
+            [PreserveSig] int UnregisterEndpointNotificationCallback(IMMNotificationClient client);
+        }
+
+        // 아래 두 개는 Windows 가 부르고 깜빡이가 구현한다 (V_3.1)
+        [ComImport, Guid("7991EEC9-7E89-4D85-8390-6C703CEC60C0"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        interface IMMNotificationClient
+        {
+            [PreserveSig] int OnDeviceStateChanged([MarshalAs(UnmanagedType.LPWStr)] string id, int state);
+            [PreserveSig] int OnDeviceAdded([MarshalAs(UnmanagedType.LPWStr)] string id);
+            [PreserveSig] int OnDeviceRemoved([MarshalAs(UnmanagedType.LPWStr)] string id);
+            [PreserveSig] int OnDefaultDeviceChanged(int flow, int role, [MarshalAs(UnmanagedType.LPWStr)] string id);
+            [PreserveSig] int OnPropertyValueChanged([MarshalAs(UnmanagedType.LPWStr)] string id, PROPERTYKEY key);
+        }
+
+        [ComImport, Guid("657804FA-D6AD-4496-8A60-352752AF4F89"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        interface IAudioEndpointVolumeCallback
+        {
+            [PreserveSig] int OnNotify(IntPtr data);
         }
 
         [ComImport, Guid("0BD7A1BE-7A1A-44DB-8397-CC5392387B5E"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
@@ -247,8 +373,8 @@ namespace SideMonitorSwitch
         [ComImport, Guid("5CDF2C82-841E-4546-9722-0CF74078229A"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
         interface IAudioEndpointVolume
         {
-            [PreserveSig] int RegisterControlChangeNotify(IntPtr notify);
-            [PreserveSig] int UnregisterControlChangeNotify(IntPtr notify);
+            [PreserveSig] int RegisterControlChangeNotify(IAudioEndpointVolumeCallback notify);
+            [PreserveSig] int UnregisterControlChangeNotify(IAudioEndpointVolumeCallback notify);
             [PreserveSig] int GetChannelCount(out uint count);
             [PreserveSig] int SetMasterVolumeLevel(float levelDB, ref Guid ctx);
             [PreserveSig] int SetMasterVolumeLevelScalar(float level, ref Guid ctx);

@@ -337,6 +337,10 @@ namespace SideMonitorSwitch
             SetupAutoBright();   // 시간대 자동 밝기 (V_2.11)
             // 최대 절전에서 깨어나면 훅을 다시 건다 (혹시 풀렸을 때를 대비)
             SystemEvents.PowerModeChanged += OnPowerModeChanged;
+            // 바깥에서 바뀐 것을 따라간다 (V_3.1): 소리 알림 · 모니터 연결/배치 · 잠금 풀림. DDC 전원은 알림이 없어 전처럼 누르는 순간 읽는다
+            SystemEvents.DisplaySettingsChanged += OnDisplaySettingsChanged;
+            SystemEvents.SessionSwitch += OnSessionSwitch;
+            devices.Watch();
             // Windows 의 밝게 · 어둡게 설정이 바뀌면 따라간다 (V_2.16, "Windows 설정 따라가기" 일 때만 실제로 바뀐다)
             SystemEvents.UserPreferenceChanged += OnUserPreferenceChanged;
             Theme.Changed += OnThemeChanged;
@@ -354,6 +358,8 @@ namespace SideMonitorSwitch
             FormClosed += delegate
             {
                 SystemEvents.PowerModeChanged -= OnPowerModeChanged;
+                SystemEvents.DisplaySettingsChanged -= OnDisplaySettingsChanged;
+                SystemEvents.SessionSwitch -= OnSessionSwitch;
                 SystemEvents.UserPreferenceChanged -= OnUserPreferenceChanged;
                 Theme.Changed -= OnThemeChanged;
                 CopilotKey.Uninstall();
@@ -402,7 +408,17 @@ namespace SideMonitorSwitch
 
         void OnPowerModeChanged(object sender, PowerModeChangedEventArgs e)
         {
-            if (e.Mode == PowerModes.Resume) OnUi(delegate { CopilotKey.Install(); });
+            if (e.Mode != PowerModes.Resume) return;
+            OnUi(delegate { CopilotKey.Install(); });
+            devices.Resumed();
+        }
+
+        void OnDisplaySettingsChanged(object sender, EventArgs e) { devices.DisplaysChanged(); }
+
+        // 잠근 동안 바뀐 것(모니터가 스스로 대기로 간 것 등)을 돌아오자마자 보여 준다
+        void OnSessionSwitch(object sender, SessionSwitchEventArgs e)
+        {
+            if (e.Reason == SessionSwitchReason.SessionUnlock) devices.Refresh();
         }
 
         // Application.Run 이 창을 보이게 할 때, 트레이로 시작했으면 숨긴 채로 둔다 (손잡이는 만들어 둔다)

@@ -38,6 +38,10 @@ namespace SideMonitorSwitch
         public bool ThrowOnList;     // 출력 목록 읽기 예외
         public Action OnVolume;      // 음량을 쓰는 순간 한 번 부름
         public bool FailVolume;      // 음량 쓰기 실패
+        public bool ThrowOnVolume;   // 음량 쓰기 예외
+        public Action VolumeNote, OutputsNote;   // 듣고 있는 알림 (null = 듣지 않음)
+        public string Heard;         // 음량 알림을 듣고 있는 출력
+        public int Watches, VolumeReads, PowerReads;
         public bool PartialOutput;   // 기본 출력이 일부만 바뀜: 멀티미디어는 바뀌었지만 결과는 실패
         public readonly List<string> Log = new List<string>();   // 장치에 보낸 쓰기 명령 (순서대로)
 
@@ -60,7 +64,7 @@ namespace SideMonitorSwitch
 
         public List<SideMonitor> EnumMonitors() { return Mons.Values.Select(f => f.M).ToList(); }
         public Dictionary<int, SideMonitor> SidesFrom(List<SideMonitor> all) { var d = new Dictionary<int, SideMonitor>(); foreach (var m in all) d[m.Side] = m; return d; }
-        public int ReadPower(SideMonitor m) { var f = Find(m); return f == null || !f.Respond ? -1 : f.Power; }
+        public int ReadPower(SideMonitor m) { PowerReads++; var f = Find(m); return f == null || !f.Respond ? -1 : f.Power; }
         public bool SetPower(SideMonitor m, bool on)
         {
             Log.Add("power " + m.Side + " " + (on ? "01" : "04"));
@@ -89,11 +93,24 @@ namespace SideMonitorSwitch
         public int ReadLaptopBrightness() { return Laptop; }
         public bool SetLaptopBrightness(int value) { Log.Add("bright 3 " + value); Laptop = value; return true; }
 
-        public int GetVolume() { var c = Cur; return c == null ? -1 : c.Volume; }
+        // 바깥(Windows)에서 바꾼 것처럼: 그 출력을 듣고 있을 때만 알림이 간다
+        public void OutsideVolume(string id, int volume, bool mute)
+        {
+            var o = Outs.First(x => x.Id == id);
+            o.Volume = volume; o.Mute = mute;
+            if (Heard == id && VolumeNote != null) VolumeNote();
+        }
+        public void OutsideOutput(string id) { Default = id; if (OutputsNote != null) OutputsNote(); }
+        public void WatchSound(Action volumeChanged, Action outputsChanged) { Watches++; VolumeNote = volumeChanged; OutputsNote = outputsChanged; Heard = Default; }
+        public void FollowDefaultOutput() { Heard = Default; }
+        public void StopWatching() { VolumeNote = null; OutputsNote = null; Heard = null; }
+
+        public int GetVolume() { VolumeReads++; var c = Cur; return c == null ? -1 : c.Volume; }
         public bool SetVolume(int percent)
         {
             var c = Cur;
             Log.Add("volume " + (c == null ? "-" : c.Id) + " " + percent);
+            if (ThrowOnVolume) throw new InvalidOperationException("가짜 음량 예외");
             if (OnVolume != null) { var hook = OnVolume; OnVolume = null; hook(); }
             if (c == null || FailVolume) return false;
             c.Volume = percent;
@@ -440,6 +457,110 @@ namespace SideMonitorSwitch
                 s.RunQueued();
                 Check(!f.Outs[0].Mute, "작업 시작: 출력 목록 예외가 나도 음소거는 풂");
                 Check(res != null && res.Problems.Count > 0 && !f.Log.Any(l => l.StartsWith("volume")) && !s.Snapshot.Scene, "작업 시작: 그때는 문제로 알리고 음량은 그대로 · 잠금 풀림");
+            }
+
+            // ---------------- 바깥에서 바뀐 것 따라가기 (V_3.1) ----------------
+            {
+                var f = TwoMonitors(); var s = Make(f);
+                s.Watch(); s.RunQueued();
+                int powers = f.PowerReads; messages.Clear();
+                f.OutsideVolume("hdmi", 23, true); s.RunQueued();
+                Check(s.Snapshot.Volume == 23 && s.Snapshot.Muted, "알림: Windows 에서 바꾼 음량 · 음소거가 화면 값에");
+                Check(f.Log.Count == 0 && f.PowerReads == powers && messages.Count == 0, "알림: 아무것도 쓰지 않고 모니터(DDC)도 읽지 않고 글도 띄우지 않음");
+                int version = s.Snapshot.Version;
+                f.OutsideVolume("hdmi", 23, true); s.RunQueued();
+                Check(s.Snapshot.Version == version, "알림: 값이 그대로면 다시 그리지 않음");
+
+                int reads = f.VolumeReads;
+                for (int v = 24; v <= 40; v++) f.OutsideVolume("hdmi", v, false);
+                s.RunQueued();
+                Check(f.VolumeReads == reads + 1 && s.Snapshot.Volume == 40, "알림: 음량 키를 누르고 있어도 한 번만 읽고 마지막 값");
+            }
+            {
+                // 화면에서 막 고른 음량이 아직 쓰이지 않았을 때 바깥 알림이 먼저 처리됨
+                var f = TwoMonitors(); var s = Make(f);
+                s.Watch(); s.RunQueued();
+                f.OutsideVolume("hdmi", 10, false);
+                s.SetLevel(4, 60);
+                var seen = new List<int>();
+                s.Changed += delegate { seen.Add(s.Snapshot.Volume); };
+                s.RunQueued();
+                Check(seen.All(v => v == 60) && f.Outs[0].Volume == 60, "알림: 막 고른 음량을 옛 값으로 덮지 않음");
+            }
+            {
+                // 읽기 → 음량 → 음소거: 음소거 명령이 가져간 음량도 지킨다 (CodeRabbit #24)
+                var f = TwoMonitors(); var s = Make(f);
+                s.Refresh(); s.SetLevel(4, 60); s.ToggleMute();
+                var seen = new List<int>();
+                s.Changed += delegate { seen.Add(s.Snapshot.Volume); };
+                s.RunQueued();
+                Check(seen.Count > 0 && seen.All(v => v == 60), "음량 → 음소거: 그 사이 다시 읽어도 화면 음량이 옛 값으로 돌아가지 않음");
+                Check(f.Outs[0].Volume == 60 && f.Outs[0].Mute && s.Snapshot.Muted, "음량 → 음소거: 음량 60 · 음소거로 끝남");
+            }
+            {
+                var f = TwoMonitors(); var s = Make(f);
+                s.Watch(); s.RunQueued();
+                f.ThrowOnVolume = true;
+                s.SetLevel(4, 60); s.ToggleMute(); s.RunQueued();
+                f.ThrowOnVolume = false;
+                f.OutsideVolume("hdmi", 33, false); s.RunQueued();
+                Check(s.Snapshot.Volume == 33, "알림: 음소거 명령이 예외로 끝난 뒤에도 음량을 계속 따라감");
+            }
+            {
+                var f = TwoMonitors(); var s = Make(f);
+                s.Watch(); s.RunQueued();
+                f.OutsideOutput("spk"); s.RunQueued();
+                Check(s.Snapshot.Volume == 30 && s.Snapshot.Outputs.Single(o => o.IsDefault).Id == "spk", "알림: 기본 출력이 바뀌면 새 출력의 음량 · 목록");
+                f.OutsideVolume("spk", 77, false); s.RunQueued();
+                Check(s.Snapshot.Volume == 77, "알림: 바뀐 뒤에는 새 출력의 음량을 들음");
+                f.OutsideVolume("hdmi", 5, true); s.RunQueued();
+                Check(s.Snapshot.Volume == 77 && !s.Snapshot.Muted, "알림: 기본이 아닌 출력의 변경은 무시");
+                f.Outs.RemoveAt(1); f.OutsideOutput("hdmi"); s.RunQueued();
+                Check(s.Snapshot.Outputs.Count == 1 && s.Snapshot.Volume == 5 && s.Snapshot.Muted, "알림: 출력 장치가 빠지면 목록에서도 빠짐");
+            }
+            {
+                // 출력이 바뀌는 순간 음량을 읽지 못해도 화면이 '음량 없음' 으로 깜빡이지 않는다
+                var f = TwoMonitors(); var s = Make(f);
+                s.Watch(); s.RunQueued();
+                f.Default = "none"; f.OutsideVolume("hdmi", 12, false); s.RunQueued();
+                Check(s.Snapshot.Volume == 50, "알림: 음량을 읽지 못하면 화면 값을 그대로 둠");
+            }
+            {
+                // 화면 구성 알림이 잇달아 옴 → 잠잠해진 뒤 한 번, 조금 뒤 한 번 더
+                var f = TwoMonitors(); var s = Make(f);
+                s.SettleMs = 400; s.AgainMs = 900;
+                f.Mons.Remove(2);
+                int before = f.PowerReads;
+                s.DisplaysChanged();
+                System.Threading.Thread.Sleep(250);
+                s.DisplaysChanged(); s.DisplaysChanged();
+                System.Threading.Thread.Sleep(250);   // 첫 알림에서 500ms, 마지막 알림에서 250ms
+                Check(s.RunQueued() == 0, "화면 구성: 알림이 이어지는 동안에는 읽지 않고 기다림");
+                System.Threading.Thread.Sleep(350);
+                Check(s.RunQueued() == 1 && !s.Snapshot.Sides.ContainsKey(2) && f.PowerReads == before + 1, "화면 구성: 여러 번 알려도 한 번 읽음 · 빠진 모니터 반영");
+                System.Threading.Thread.Sleep(900);
+                Check(s.RunQueued() == 1 && f.Log.Count == 0, "화면 구성: 조금 뒤 한 번 더 읽고, 아무것도 쓰지 않음");
+                s.DisplaysChanged(); s.Dispose();
+                System.Threading.Thread.Sleep(550);
+                Check(s.RunQueued() == 0, "화면 구성: 끝낸 뒤에는 읽지 않음");
+            }
+            {
+                var f = TwoMonitors(); var s = Make(f);
+                s.AgainMs = 100;
+                s.Watch(); s.RunQueued();
+                f.StopWatching(); f.Default = "spk"; f.Mons[1].Power = 4;   // 자는 동안 알림이 끊기고 출력 · 전원이 바뀜
+                s.Resumed(); s.RunQueued();
+                Check(f.Watches == 2 && f.Heard == "spk" && s.Snapshot.Volume == 30 && s.Snapshot.Powers[1] == 4, "절전 복귀: 알림을 다시 듣고 모두 새로 읽음");
+                Check(f.Log.Count == 0, "절전 복귀: 아무것도 쓰지 않음");
+                s.Dispose();
+            }
+            {
+                // 실제 작업 스레드: 끝낼 때 알림을 끊는다
+                var f = TwoMonitors();
+                var s = new DeviceService(f, delegate (Action a) { a(); }, true);
+                s.Watch(); s.Refresh();
+                s.Dispose();
+                Check(f.Watches == 1 && f.VolumeNote == null && f.Heard == null, "끝내기: 작업 스레드가 소리 알림을 끊음");
             }
 
             // ---------------- 퇴근 ----------------

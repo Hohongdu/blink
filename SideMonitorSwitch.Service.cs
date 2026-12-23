@@ -3,6 +3,8 @@
 //   화면은 서비스가 내놓는 스냅숏(DeviceSnapshot)만 읽고, 바꾸고 싶은 것은 명령으로 보낸다.
 //   - 전원 · 음소거 뒤집기와 장면은 실행하는 순간 장치를 새로 읽고 정한다 (화면에 남은 값으로 정하지 않음).
 //   - 밝기 · 음량은 대상마다 '보낼 값' 하나만 둔다: 끌면서 여러 번 보내도 마지막 값만 쓰고, 한 대상이 실패해도 다른 대상은 계속 쓴다.
+//   - 바깥에서 바뀐 것(음량 · 기본 출력 · 화면 연결 · 절전 복귀)은 알림을 받으면 '다시 읽기' 를 줄 세운다 (V_3.1).
+//     알림에 실려 온 값은 쓰지 않는다: 화면에서 방금 고른 값보다 옛것일 수 있어, 차례가 왔을 때 장치를 읽는다.
 //   - 색은 다루지 않는다: 알림은 Tone 으로만 넘기고 화면이 Theme 에서 색을 고른다.
 using System;
 using System.Collections.Concurrent;
@@ -67,8 +69,13 @@ namespace SideMonitorSwitch
         readonly Dictionary<int, int> written = new Dictionary<int, int>();
         readonly HashSet<int> asked = new HashSet<int>();
         int mutesQueued;   // 줄 서 있는 음소거 뒤집기 수. 0 이 아니면 asked 의 음량은 그 음소거보다 나중에 온 것
-        bool levelsQueued, refreshQueued;
-        System.Threading.Timer later;
+        int volumesTaken;  // 음소거 명령이 asked 에서 가져가 아직 쓰지 않은 음량 수 → 그동안 읽은 옛 음량으로 화면을 덮지 않는다 (CodeRabbit #24)
+        bool levelsQueued, refreshQueued, volumeQueued, outputsQueued;
+        System.Threading.Timer later, settle;
+        readonly Thread worker;
+
+        internal int SettleMs = 1500;   // 화면 구성이 바뀐 뒤 마지막 알림부터 읽기까지
+        internal int AgainMs = 5000;    // 막 켜지거나 연결된 모니터를 한 번 더 읽기까지
 
         public event Action Changed;                       // 스냅숏이 바뀜 (화면 스레드에서)
         public event Action<string, Tone> Message;         // 알릴 글 (화면 스레드에서)
@@ -80,21 +87,28 @@ namespace SideMonitorSwitch
             this.dev = dev;
             this.post = post;
             if (!startWorker) return;
-            var t = new Thread(Work) { IsBackground = true, Name = "깜빡이 장치" };
-            t.Start();
+            worker = new Thread(Work) { IsBackground = true, Name = "깜빡이 장치" };
+            worker.Start();
         }
 
         public DeviceSnapshot Snapshot { get { lock (gate) return snap; } }
 
         public void Dispose()
         {
-            lock (gate) { if (later != null) { later.Dispose(); later = null; } }
+            lock (gate)
+            {
+                if (later != null) { later.Dispose(); later = null; }
+                if (settle != null) { settle.Dispose(); settle = null; }
+            }
             queue.CompleteAdding();
+            // 작업 스레드가 소리 알림을 끊고 끝날 시간을 잠깐 준다 (모니터 응답을 기다리는 중이면 더 붙잡지 않는다)
+            if (worker != null) worker.Join(500);
         }
 
         void Work()
         {
             foreach (var a in queue.GetConsumingEnumerable()) Run(a);
+            try { dev.StopWatching(); } catch { }
         }
 
         // 시험용: 쌓인 명령을 지금 스레드에서 모두 실행
@@ -186,6 +200,93 @@ namespace SideMonitorSwitch
             }
         }
 
+        // ---------------- 바깥에서 바뀐 것 따라가기 (V_3.1) ----------------
+
+        // 소리 알림을 듣기 시작한다. 못 들어도(소리 서비스가 멈춤 등) 창을 열 때 · F5 로 읽는 것은 그대로라 알리지 않는다.
+        public void Watch()
+        {
+            Enqueue(StartWatching);
+        }
+
+        void StartWatching()
+        {
+            try { dev.WatchSound(VolumeChanged, OutputsChanged); } catch { }
+        }
+
+        // 바깥에서 음량 · 음소거가 바뀜. 음량 키를 누르고 있으면 알림이 쏟아지므로 아직 읽지 않은 것이 있으면 더 세우지 않는다.
+        void VolumeChanged()
+        {
+            lock (gate) { if (volumeQueued) return; volumeQueued = true; }
+            Enqueue(delegate
+            {
+                lock (gate) volumeQueued = false;   // 읽기 전에 내린다 → 읽는 동안 온 알림은 한 번 더 읽는다
+                int vol = -1;
+                bool mute = false, ok = false;
+                try { vol = dev.GetVolume(); ok = dev.TryGetMute(out mute); } catch { }
+                if (vol < 0 || !ok) return;         // 출력이 막 바뀌는 중 → 곧 OutputsChanged 가 온다
+                lock (gate)
+                {
+                    if (snap.Volume == vol && snap.Muted == mute) return;
+                    var n = snap.Copy();
+                    if (!StoreSound(n, vol, mute)) return;
+                    Publish(n);
+                }
+                Notify();
+            });
+        }
+
+        // 기본 출력이 바뀌었거나 출력 장치가 생기고 사라짐
+        void OutputsChanged()
+        {
+            lock (gate) { if (outputsQueued) return; outputsQueued = true; }
+            Enqueue(delegate
+            {
+                lock (gate) outputsQueued = false;
+                try { dev.FollowDefaultOutput(); } catch { }   // 먼저 새 출력을 듣고 읽는다 → 그 사이 바뀐 음량을 놓치지 않는다
+                int vol; bool mute; List<AudioDevice> outs;
+                ReadSound(out vol, out mute, out outs);
+                Update(delegate (DeviceSnapshot s) { s.Outputs = outs; StoreSound(s, vol, mute); });
+            });
+        }
+
+        // 모니터를 연결 · 분리하거나 배치 · 해상도를 바꿈. 알림이 몇 번씩 잇달아 오고 막 연결된 모니터는 응답이 늦다
+        // → 잠잠해지면 한 번, 조금 뒤 한 번 더 읽는다
+        public void DisplaysChanged()
+        {
+            lock (gate)
+            {
+                if (settle != null) settle.Dispose();
+                settle = new System.Threading.Timer(delegate { Refresh(); RefreshLater(AgainMs); }, null, SettleMs, Timeout.Infinite);
+            }
+        }
+
+        // 절전 · 최대 절전에서 돌아옴: 그 사이 출력 장치가 바뀌었을 수 있어 소리 알림도 처음부터 다시 듣는다
+        public void Resumed()
+        {
+            Enqueue(StartWatching);
+            Refresh();
+            RefreshLater(AgainMs);
+        }
+
+        // 작업 스레드에서
+        void ReadSound(out int vol, out bool mute, out List<AudioDevice> outs)
+        {
+            vol = -1;
+            mute = false;
+            outs = new List<AudioDevice>();
+            try { vol = dev.GetVolume(); dev.TryGetMute(out mute); outs = dev.ListOutputs(); } catch { }
+        }
+
+        // 읽은 음량 · 음소거를 스냅숏에 담는다 (gate 를 잡은 채로). 아직 쓰지 않은 음량 요청이 있으면 화면 값이 더 새롭다 → 두고 false
+        bool StoreSound(DeviceSnapshot n, int vol, bool mute)
+        {
+            if (asked.Contains(4) || volumesTaken > 0) return false;
+            n.Volume = vol;
+            n.Muted = mute;
+            pending[4] = written[4] = vol;
+            return true;
+        }
+
         // 작업 스레드에서
         void ReadAll()
         {
@@ -201,10 +302,8 @@ namespace SideMonitorSwitch
             int laptop = dev.ReadLaptopBrightness();
             if (laptop >= 0) br[3] = laptop;
 
-            int vol = -1;
-            bool mute = false;
-            var outs = new List<AudioDevice>();
-            try { vol = dev.GetVolume(); dev.TryGetMute(out mute); outs = dev.ListOutputs(); } catch { }
+            int vol; bool mute; List<AudioDevice> outs;
+            ReadSound(out vol, out mute, out outs);
 
             lock (gate)
             {
@@ -225,12 +324,7 @@ namespace SideMonitorSwitch
                     pending[key] = written[key] = has ? v : -1;
                 }
                 n.Brights = nb;
-                if (!asked.Contains(4))
-                {
-                    n.Volume = vol;
-                    n.Muted = mute;
-                    pending[4] = written[4] = vol;
-                }
+                StoreSound(n, vol, mute);
                 Publish(n);
             }
             Notify();
@@ -403,7 +497,7 @@ namespace SideMonitorSwitch
                 else Say(name + "가 응답하지 않았어요. 다시 시도해 주세요.", Tone.Warn);
                 ReadAll();
                 // 막 켜진 모니터는 몇 초간 밝기를 읽지 못할 수 있다 → 5초 뒤 한 번 더 읽는다
-                if (on && ok) RefreshLater(5000);
+                if (on && ok) RefreshLater(AgainMs);
             });
             return true;
         }
@@ -419,13 +513,15 @@ namespace SideMonitorSwitch
             lock (gate)
             {
                 if (snap.Busy || snap.Scene || snap.Volume < 0) return false;
-                if (asked.Remove(4)) before = pending[4];
+                if (asked.Remove(4)) { before = pending[4]; volumesTaken++; }
                 mutesQueued++;
             }
             Enqueue(delegate
             {
                 lock (gate) mutesQueued--;
-                bool volumeOk = before < 0 || WriteLevel(4, before);
+                bool volumeOk;
+                try { volumeOk = before < 0 || WriteLevel(4, before); }
+                finally { if (before >= 0) lock (gate) volumesTaken--; }   // 예외가 나도 내린다: 남으면 음량 표시가 영영 멈춘다
                 lock (gate)
                 {
                     if (before >= 0 && volumeOk) written[4] = before;
@@ -508,7 +604,7 @@ namespace SideMonitorSwitch
                 Update(delegate (DeviceSnapshot s) { s.Scene = false; });
                 post(delegate { done(r); });
                 ReadAll();
-                if (refreshAgain) RefreshLater(5000);
+                if (refreshAgain) RefreshLater(AgainMs);
             });
             return true;
         }

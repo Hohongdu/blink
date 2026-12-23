@@ -2,6 +2,7 @@
 //   장치 서비스(DeviceService) · 장면(SceneControl)은 모니터 · 소리를 이 인터페이스로만 만진다.
 //   실제 프로그램은 RealDevices(지금의 MonitorControl · AudioControl 을 그대로 부름), 시험 프로그램은 가짜 장치를 넣는다.
 //   전원은 켜기(01) · 대기(04) 두 가지뿐이다 — 05(완전히 끔)를 보낼 길은 인터페이스에 없다.
+using System;
 using System.Collections.Generic;
 using System.Threading;
 using System.Windows.Forms;
@@ -30,6 +31,11 @@ namespace SideMonitorSwitch
         List<AudioDevice> ListOutputs();
         bool SetDefaultOutput(string id);
 
+        // 바깥에서 소리가 바뀌면 알림 (V_3.1). 알림은 아무 스레드에서나 올 수 있다. 다시 부르면 처음부터 새로 듣는다.
+        void WatchSound(Action volumeChanged, Action outputsChanged);
+        void FollowDefaultOutput();   // 기본 출력이 바뀐 뒤: 음량 알림을 새 기본 출력에서 듣는다
+        void StopWatching();
+
         bool Hibernate();          // 최대 절전 (깨어나면 돌아온다)
         void Pause(int ms);        // DDC 명령 사이 쉬기 · 기다리기 (가짜 장치는 바로 돌아온다)
     }
@@ -55,6 +61,23 @@ namespace SideMonitorSwitch
         public bool ToggleMute(out bool read, out bool muted) { return AudioControl.ToggleMute(out read, out muted); }
         public List<AudioDevice> ListOutputs() { return AudioControl.ListOutputs(); }
         public bool SetDefaultOutput(string id) { return AudioControl.SetDefaultOutput(id); }
+
+        AudioControl.Watcher watcher;   // 장치 서비스의 작업 스레드에서만 만진다
+
+        public void WatchSound(Action volumeChanged, Action outputsChanged)
+        {
+            StopWatching();
+            watcher = new AudioControl.Watcher(volumeChanged, outputsChanged);
+        }
+
+        public void FollowDefaultOutput() { if (watcher != null) watcher.Follow(); }
+
+        public void StopWatching()
+        {
+            var w = watcher;
+            watcher = null;
+            if (w != null) w.Dispose();
+        }
 
         // 세 번째 인자 true = 이 절전 동안 깨우기 타이머(Windows 업데이트 등)로 켜지지 않게 (V_1.8)
         public bool Hibernate()
