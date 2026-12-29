@@ -704,6 +704,36 @@ namespace SideMonitorSwitch
                 Check(ChargeLimit.Apply(c, 80) == ChargeResult.Failed && c.Writes.Count == 0, "충전: 읽기 전용이면 쓰지 않음");
             }
 
+            {
+                // 관리자 쪽이 1분 넘게 걸려도 끝난 것으로 치지 않는다 (Codex #27)
+                var waits = new List<int>(); int slow = 0; bool done = false;
+                ChargeResult r = ChargeLimit.WaitForResult(
+                    delegate (int ms) { waits.Add(ms); done = ms < 0; return done; },
+                    delegate { return done ? 0 : 99; }, delegate { slow++; });
+                Check(r == ChargeResult.Ok && slow == 1 && waits.Count == 2 && waits[1] == System.Threading.Timeout.Infinite, "충전: 1분이 지나면 한 번 알리고 끝까지 기다려 진짜 결과를 받음");
+                slow = 0;
+                r = ChargeLimit.WaitForResult(delegate (int ms) { return true; }, delegate { return (int)ChargeResult.Password; }, delegate { slow++; });
+                Check(r == ChargeResult.Password && slow == 0, "충전: 제때 끝나면 알리지 않고 결과를 그대로 받음");
+                r = ChargeLimit.WaitForResult(delegate (int ms) { return true; }, delegate { return -1073741510; }, null);
+                Check(r == ChargeResult.Failed, "충전: 도중에 꺼진 관리자 쪽은 실패");
+            }
+            {
+                // 앞의 변경이 도는 동안에는 겹쳐 쓰지 않는다. Mutex 는 스레드마다 가지므로 다른 스레드에서 두 번째를 부른다.
+                string name = @"Local\Kkambbagi.Test." + Guid.NewGuid().ToString("N");
+                int ran = 0; ChargeResult second = ChargeResult.Ok;
+                ChargeResult first = ChargeLimit.Exclusive(name, delegate
+                {
+                    var t = new System.Threading.Thread(delegate () { second = ChargeLimit.Exclusive(name, delegate { ran++; return ChargeResult.Ok; }); });
+                    t.Start(); t.Join();
+                    return ChargeResult.Ok;
+                });
+                Check(first == ChargeResult.Ok && second == ChargeResult.Busy && ran == 0, "충전: 앞의 변경이 끝나기 전 두 번째는 쓰지 않고 거절");
+                try { ChargeLimit.Exclusive(name, delegate { throw new InvalidOperationException(); }); } catch (InvalidOperationException) { }
+                var after = new System.Threading.Thread(delegate () { second = ChargeLimit.Exclusive(name, delegate { return ChargeResult.Ok; }); });
+                after.Start(); after.Join();
+                Check(second == ChargeResult.Ok, "충전: 앞의 변경이 예외로 끝나도 다음 변경은 할 수 있음");
+            }
+
             // ---------------- 퇴근 ----------------
             // 퇴근은 장면 파일을 exe 옆에 쓴다 → 실제 깜빡이 폴더에서 돌면 사용자의 저장 장면을 덮어쓰므로 건너뛴다
             if (File.Exists(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "깜빡이.exe")))

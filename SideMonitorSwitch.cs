@@ -455,7 +455,7 @@ namespace SideMonitorSwitch
             if (cmd == "battery" && (args.Length == 1 || (args.Length == 2 && IsCharge(args[1], out level))))
             {
                 if (args.Length == 1) { Console.WriteLine("배터리 충전: " + ChargeLimit.Name(ChargeLimit.Remembered) + " (깜빡이에서 마지막으로 바꾼 값)"); return 0; }
-                ChargeResult cr = ChargeLimit.Change(level, IntPtr.Zero);
+                ChargeResult cr = ChargeLimit.Change(level, IntPtr.Zero, delegate { Console.WriteLine("BIOS 가 아직 답하지 않아 기다리는 중…"); });
                 Console.WriteLine("배터리 충전 " + ChargeLimit.Name(level) + ": " + ChargeLimit.Explain(cr));
                 return (int)cr;
             }

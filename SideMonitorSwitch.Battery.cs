@@ -21,7 +21,7 @@ using System.Windows.Forms;
 namespace SideMonitorSwitch
 {
     // 값은 관리자로 실행한 깜빡이의 종료 코드로도 쓴다 (1~5 는 명령줄의 다른 명령이 이미 씀)
-    enum ChargeResult { Ok = 0, Failed = 10, NotSupported = 11, NeedAdmin = 12, Password = 13, Cancelled = 14, NoAnswer = 15 }
+    enum ChargeResult { Ok = 0, Failed = 10, NotSupported = 11, NeedAdmin = 12, Password = 13, Cancelled = 14, NoAnswer = 15, Busy = 16 }
 
     // BIOS 설정 한 항목. 시험 프로그램은 가짜를 넣는다.
     interface IChargeSetting
@@ -59,6 +59,7 @@ namespace SideMonitorSwitch
                 case ChargeResult.Password: return "BIOS 암호가 걸려 있어 바꾸지 않았어요";
                 case ChargeResult.Cancelled: return "승인하지 않아 바꾸지 않았어요";
                 case ChargeResult.NoAnswer: return "BIOS 의 답을 확인하지 못했어요. 잠시 뒤 다시 골라 주세요";
+                case ChargeResult.Busy: return "앞서 바꾸던 것이 아직 끝나지 않았어요. 잠시 뒤 다시 골라 주세요";
                 default: return "BIOS 가 바꾸지 못했어요";
             }
         }
@@ -83,10 +84,36 @@ namespace SideMonitorSwitch
             return ChargeResult.NoAnswer;
         }
 
+        const string ApplyMutex = @"Local\Kkambbagi.BatteryApply";
+
+        // 한 번에 하나만: 창 · 명령줄이 함께 바꾸거나, 바꾸는 도중 깜빡이를 껐다 켜도 BIOS 쓰기가 겹치지 않게 (Codex #27)
+        // 기다리지 않고 거절한다 → 나중에 고른 값 위에 앞선 값이 뒤늦게 써지는 일이 없다.
+        public static ChargeResult Exclusive(string name, Func<ChargeResult> work)
+        {
+            using (var m = new Mutex(false, name))
+            {
+                bool mine;
+                try { mine = m.WaitOne(0); }
+                catch (AbandonedMutexException) { mine = true; }   // 앞의 것이 도중에 꺼짐 → 이제 내 차례
+                if (!mine) return ChargeResult.Busy;
+                try { return work(); }
+                finally { m.ReleaseMutex(); }
+            }
+        }
+
         // 관리자로 실행된 쪽: BIOS 를 직접 바꾼다. 예외는 모두 결과로 바꾼다.
+        // 바뀐 것이 확인되면 여기서도 기억한다 → 그 사이 깜빡이가 꺼져 결과를 받지 못해도 다음에 켤 때 맞는 값이 보인다.
         public static ChargeResult ApplyHere(int limit)
         {
-            try { return Apply(new HpChargeSetting(), limit); }
+            try
+            {
+                return Exclusive(ApplyMutex, delegate
+                {
+                    ChargeResult r = Apply(new HpChargeSetting(), limit);
+                    if (r == ChargeResult.Ok) Remembered = limit;
+                    return r;
+                });
+            }
             catch (UnauthorizedAccessException) { return ChargeResult.NeedAdmin; }
             catch (ManagementException e)
             {
@@ -104,11 +131,12 @@ namespace SideMonitorSwitch
 
         // 보통 권한 쪽: 승인 창을 띄워 바꾸고, 바뀐 것이 확인됐을 때만 기억한다.
         // 승인 창이 떠 있는 동안 돌아오지 않으므로 화면 스레드 · 장치 서비스의 작업 스레드에서 부르지 않는다.
-        public static ChargeResult Change(int limit, IntPtr owner)
+        // slow = 승인한 뒤 1분이 지나도 끝나지 않았을 때 한 번 부른다 (그 뒤로도 끝날 때까지 기다린다).
+        public static ChargeResult Change(int limit, IntPtr owner, Action slow)
         {
             if (!IsLimit(limit)) return ChargeResult.Failed;
-            ChargeResult r = IsAdmin ? ApplyHere(limit) : ApplyElevated(limit, owner);
-            if (r == ChargeResult.Ok) Remembered = limit;
+            ChargeResult r = IsAdmin ? ApplyHere(limit) : ApplyElevated(limit, owner, slow);
+            if (r == ChargeResult.Ok) Remembered = limit;   // 승인 창에 다른 관리자 계정을 넣었으면 그쪽은 다른 사용자의 설정에 기억하므로 여기서도
             return r;
         }
 
@@ -121,7 +149,20 @@ namespace SideMonitorSwitch
             }
         }
 
-        static ChargeResult ApplyElevated(int limit, IntPtr owner)
+        // 관리자 프로세스가 끝날 때까지 지켜본다. 오래 걸려도 끝난 것으로 치지 않는다: 보통 권한으로는 그것을 멈출 수 없어
+        // 뒤늦게 BIOS 에 쓸 수 있고, 그 사이 다른 값을 고르면 화면과 실제가 달라진다 (Codex #27)
+        public static ChargeResult WaitForResult(Func<int, bool> wait, Func<int> exitCode, Action slow)
+        {
+            if (!wait(60000))
+            {
+                if (slow != null) slow();
+                wait(Timeout.Infinite);
+            }
+            int code = exitCode();
+            return Enum.IsDefined(typeof(ChargeResult), code) ? (ChargeResult)code : ChargeResult.Failed;
+        }
+
+        static ChargeResult ApplyElevated(int limit, IntPtr owner, Action slow)
         {
             const int ErrorCancelled = 1223;   // 승인 창에서 "아니요"
             try
@@ -133,8 +174,7 @@ namespace SideMonitorSwitch
                 using (var p = Process.Start(psi))
                 {
                     if (p == null) return ChargeResult.Failed;
-                    if (!p.WaitForExit(60000)) return ChargeResult.NoAnswer;
-                    return Enum.IsDefined(typeof(ChargeResult), p.ExitCode) ? (ChargeResult)p.ExitCode : ChargeResult.Failed;
+                    return WaitForResult(p.WaitForExit, delegate { return p.ExitCode; }, slow);
                 }
             }
             catch (Win32Exception e) { return e.NativeErrorCode == ErrorCancelled ? ChargeResult.Cancelled : ChargeResult.NeedAdmin; }
@@ -200,7 +240,7 @@ namespace SideMonitorSwitch
         readonly ContextMenuStrip chargeMenu = new ContextMenuStrip();
         readonly List<ToolStripMenuItem> chargeItems = new List<ToolStripMenuItem>();   // 트레이 · 큰 창 메뉴의 항목 모두 (Tag = 80 · 100)
         PillButton btnCharge;
-        bool chargeBusy;   // 승인 창이 떠 있는 동안 (화면 스레드에서만)
+        bool chargeBusy;   // 승인 창이 뜬 때부터 관리자 쪽이 끝날 때까지 (화면 스레드에서만)
 
         void AddChargeItems(ToolStripItemCollection to)
         {
@@ -236,7 +276,7 @@ namespace SideMonitorSwitch
             foreach (var mi in chargeItems) { mi.Checked = (int)mi.Tag == now; mi.Enabled = !chargeBusy; }
             btnCharge.GlyphText = now == ChargeLimit.Care ? Glyph.BatteryCare : Glyph.BatteryFull;
             btnCharge.Text = now == 0 ? "충전" : now + "%";   // 그림만으로는 80 · 100 이 비슷해 보인다
-            tips.SetToolTip(btnCharge, "배터리 충전: " + ChargeLimit.Name(now));
+            tips.SetToolTip(btnCharge, "배터리 충전: " + (chargeBusy ? "바꾸는 중…" : ChargeLimit.Name(now)));
         }
 
         void SetChargeLimit(int limit)
@@ -249,11 +289,18 @@ namespace SideMonitorSwitch
             // 승인 창은 몇 분이고 떠 있을 수 있다 → 장치 서비스의 대기열을 막지 않게 따로 도는 스레드에서 기다린다
             var t = new Thread(delegate ()
             {
-                ChargeResult r = ChargeLimit.Change(limit, owner);
+                ChargeResult r = ChargeLimit.Change(limit, owner, delegate { OnUi(ChargeSlow); });
                 OnUi(delegate { ChargeDone(limit, r); });
             }) { IsBackground = true };
             t.SetApartmentState(ApartmentState.STA);   // 승인 창은 셸(ShellExecuteEx)이 띄운다
             t.Start();
+        }
+
+        void ChargeSlow()
+        {
+            const string text = "BIOS 가 아직 답하지 않아 기다리는 중이에요. 끝나면 알려 드릴게요";
+            if (Visible) ShowMessage(text, Theme.Warn, false);
+            else Balloon(text, ToolTipIcon.Info);
         }
 
         void ChargeDone(int limit, ChargeResult r)
