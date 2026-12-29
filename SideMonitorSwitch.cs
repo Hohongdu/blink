@@ -28,8 +28,8 @@ using System.Windows.Forms;
 [assembly: System.Reflection.AssemblyTitle("깜빡이")]
 [assembly: System.Reflection.AssemblyProduct("깜빡이")]
 // 버전은 여기 두 줄만 바꾼다 (창 제목 'V_1.3' 도 여기서 만들어진다). 실행 파일 이름은 늘 깜빡이.exe
-[assembly: System.Reflection.AssemblyFileVersion("3.2.0.0")]
-[assembly: System.Reflection.AssemblyVersion("3.2.0.0")]
+[assembly: System.Reflection.AssemblyFileVersion("3.3.0.0")]
+[assembly: System.Reflection.AssemblyVersion("3.3.0.0")]
 
 namespace SideMonitorSwitch
 {
@@ -433,7 +433,7 @@ namespace SideMonitorSwitch
             Native.AttachConsole(-1);   // 명령 프롬프트/PowerShell에서 실행했을 때 그 창에 출력
             Console.WriteLine();
             string cmd = args.Length > 0 ? args[0].ToLowerInvariant() : "";
-            int level;
+            int level = 0;
 
             // quit : 트레이에 떠 있는 깜빡이를 끈다 (빌드 스크립트가 패치 전에 씀, V_1.9)
             if (args.Length == 1 && cmd == "quit")
@@ -450,6 +450,17 @@ namespace SideMonitorSwitch
                 Console.WriteLine("Windows 시작 때 실행: " + (AutoStart.IsOn ? "켬" : "끔") + (ok ? "" : " (바꾸지 못함)"));
                 return ok ? 0 : 1;
             }
+
+            // battery : 마지막으로 바꾼 충전 한도,  battery 80|100 : 바꾸기 (관리자 승인 창이 뜸) (V_3.3)
+            if (cmd == "battery" && (args.Length == 1 || (args.Length == 2 && IsCharge(args[1], out level))))
+            {
+                if (args.Length == 1) { Console.WriteLine("배터리 충전: " + ChargeLimit.Name(ChargeLimit.Remembered) + " (깜빡이에서 마지막으로 바꾼 값)"); return 0; }
+                ChargeResult cr = ChargeLimit.Change(level, IntPtr.Zero, delegate { Console.WriteLine("BIOS 가 아직 답하지 않아 기다리는 중…"); });
+                Console.WriteLine("배터리 충전 " + ChargeLimit.Name(level) + ": " + ChargeLimit.Explain(cr));
+                return (int)cr;
+            }
+            // battery-apply 80|100 : 깜빡이가 자기 자신을 관리자로 실행할 때만 쓴다. 결과는 종료 코드
+            if (args.Length == 2 && cmd == "battery-apply" && IsCharge(args[1], out level)) return (int)ChargeLimit.ApplyHere(level);
 
             var sides = MonitorControl.FindSideMonitors();
 
@@ -557,6 +568,7 @@ namespace SideMonitorSwitch
             Console.WriteLine("        깜빡이.exe mvol <1|2> <0~100>     모니터 자체 스피커 음량");
             Console.WriteLine("        깜빡이.exe out [번호]             출력 장치 목록 / 바꾸기");
             Console.WriteLine("        깜빡이.exe scene <1=작업 시작|2=퇴근> [nosleep]");
+            Console.WriteLine("        깜빡이.exe battery [80|100]        배터리 충전 한도 보기 / 바꾸기 (관리자 승인)");
             Console.WriteLine("        깜빡이.exe autostart <on|off>      Windows 시작 때 트레이로 실행");
             Console.WriteLine("        깜빡이.exe quit                    트레이의 깜빡이 끄기");
             Console.WriteLine("        깜빡이.exe status");
@@ -578,6 +590,8 @@ namespace SideMonitorSwitch
             Console.WriteLine(MonitorControl.SideName(sideNo) + " 모니터를 찾지 못했습니다.");
             return false;
         }
+
+        static bool IsCharge(string s, out int v) { return int.TryParse(s, out v) && ChargeLimit.IsLimit(v); }
 
         static bool IsLevel(string s, out int v) { return int.TryParse(s, out v) && v >= 0 && v <= 100; }
 

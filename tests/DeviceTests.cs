@@ -28,6 +28,33 @@ namespace SideMonitorSwitch
         public bool Mute;
     }
 
+    // 가짜 BIOS 충전 설정 (V_3.3)
+    class FakeCharge : IChargeSetting
+    {
+        public string Value = ChargeLimit.FullValue;
+        public string[] Options = { ChargeLimit.CareValue, ChargeLimit.FullValue, "", null };
+        public bool Missing, ReadOnly, Locked, Refuse, Ignore;   // Refuse = 쓰기 거절, Ignore = 받았다고 하고 바꾸지 않음
+        public int SlowReads;                                    // 쓴 뒤 이만큼은 옛 값이 읽힘
+        public readonly List<string> Writes = new List<string>();
+        string pending;
+
+        public bool Read(out string current, out string[] options, out bool readOnly)
+        {
+            if (pending != null && SlowReads-- <= 0) { Value = pending; pending = null; }
+            current = Value; options = Options; readOnly = ReadOnly;
+            return !Missing;
+        }
+        public bool PasswordSet() { return Locked; }
+        public bool Write(string value)
+        {
+            Writes.Add(value);
+            if (Refuse) return false;
+            if (!Ignore) pending = value;
+            return true;
+        }
+        public void Pause(int ms) { }
+    }
+
     class FakeDevices : IDevices
     {
         public readonly Dictionary<int, FakeMon> Mons = new Dictionary<int, FakeMon>();
@@ -648,6 +675,63 @@ namespace SideMonitorSwitch
                 s.Watch(); s.Refresh();
                 s.Dispose();
                 Check(f.Watches == 1 && f.VolumeNote == null && f.Heard == null, "끝내기: 작업 스레드가 소리 알림을 끊음");
+            }
+
+            // ---------------- 배터리 충전 한도 (V_3.3) ----------------
+            {
+                var c = new FakeCharge();
+                Check(ChargeLimit.Apply(c, 80) == ChargeResult.Ok && c.Value == ChargeLimit.CareValue && c.Writes.Count == 1, "충전: 100 → 80 은 켜기를 한 번 쓰고 확인");
+                Check(ChargeLimit.Apply(c, 80) == ChargeResult.Ok && c.Writes.Count == 1, "충전: 이미 80 이면 쓰지 않음");
+                Check(ChargeLimit.Apply(c, 100) == ChargeResult.Ok && c.Value == ChargeLimit.FullValue && c.Writes.Count == 2, "충전: 80 → 100 은 끄기를 씀");
+                Check(ChargeLimit.Apply(c, 60) == ChargeResult.Failed && c.Writes.Count == 2, "충전: 80 · 100 이 아닌 값은 쓰지 않음");
+            }
+            {
+                var c = new FakeCharge { SlowReads = 3 };
+                Check(ChargeLimit.Apply(c, 80) == ChargeResult.Ok && c.Writes.Count == 1, "충전: 새 값이 늦게 읽혀도 다시 쓰지 않고 기다림");
+                c = new FakeCharge { Ignore = true };
+                Check(ChargeLimit.Apply(c, 80) == ChargeResult.NoAnswer, "충전: 받았다고 했지만 값이 그대로면 성공으로 보지 않음");
+                c = new FakeCharge { Refuse = true };
+                Check(ChargeLimit.Apply(c, 80) == ChargeResult.Failed, "충전: BIOS 가 거절하면 실패");
+            }
+            {
+                var c = new FakeCharge { Missing = true };
+                Check(ChargeLimit.Apply(c, 80) == ChargeResult.NotSupported && c.Writes.Count == 0, "충전: 항목이 없는 PC 는 쓰지 않음");
+                c = new FakeCharge { Options = new[] { "Let HP manage my battery charging", "Maximize my battery health" } };
+                Check(ChargeLimit.Apply(c, 80) == ChargeResult.NotSupported && c.Writes.Count == 0, "충전: 선택지가 다른 기종은 추측해 쓰지 않음");
+                c = new FakeCharge { Locked = true };
+                Check(ChargeLimit.Apply(c, 80) == ChargeResult.Password && c.Writes.Count == 0, "충전: BIOS 암호가 있으면 쓰지 않음");
+                c = new FakeCharge { ReadOnly = true };
+                Check(ChargeLimit.Apply(c, 80) == ChargeResult.Failed && c.Writes.Count == 0, "충전: 읽기 전용이면 쓰지 않음");
+            }
+
+            {
+                // 관리자 쪽이 1분 넘게 걸려도 끝난 것으로 치지 않는다 (Codex #27)
+                var waits = new List<int>(); int slow = 0; bool done = false;
+                ChargeResult r = ChargeLimit.WaitForResult(
+                    delegate (int ms) { waits.Add(ms); done = ms < 0; return done; },
+                    delegate { return done ? 0 : 99; }, delegate { slow++; });
+                Check(r == ChargeResult.Ok && slow == 1 && waits.Count == 2 && waits[1] == System.Threading.Timeout.Infinite, "충전: 1분이 지나면 한 번 알리고 끝까지 기다려 진짜 결과를 받음");
+                slow = 0;
+                r = ChargeLimit.WaitForResult(delegate (int ms) { return true; }, delegate { return (int)ChargeResult.Password; }, delegate { slow++; });
+                Check(r == ChargeResult.Password && slow == 0, "충전: 제때 끝나면 알리지 않고 결과를 그대로 받음");
+                r = ChargeLimit.WaitForResult(delegate (int ms) { return true; }, delegate { return -1073741510; }, null);
+                Check(r == ChargeResult.Failed, "충전: 도중에 꺼진 관리자 쪽은 실패");
+            }
+            {
+                // 앞의 변경이 도는 동안에는 겹쳐 쓰지 않는다. Mutex 는 스레드마다 가지므로 다른 스레드에서 두 번째를 부른다.
+                string name = @"Local\Kkambbagi.Test." + Guid.NewGuid().ToString("N");
+                int ran = 0; ChargeResult second = ChargeResult.Ok;
+                ChargeResult first = ChargeLimit.Exclusive(name, delegate
+                {
+                    var t = new System.Threading.Thread(delegate () { second = ChargeLimit.Exclusive(name, delegate { ran++; return ChargeResult.Ok; }); });
+                    t.Start(); t.Join();
+                    return ChargeResult.Ok;
+                });
+                Check(first == ChargeResult.Ok && second == ChargeResult.Busy && ran == 0, "충전: 앞의 변경이 끝나기 전 두 번째는 쓰지 않고 거절");
+                try { ChargeLimit.Exclusive(name, delegate { throw new InvalidOperationException(); }); } catch (InvalidOperationException) { }
+                var after = new System.Threading.Thread(delegate () { second = ChargeLimit.Exclusive(name, delegate { return ChargeResult.Ok; }); });
+                after.Start(); after.Join();
+                Check(second == ChargeResult.Ok, "충전: 앞의 변경이 예외로 끝나도 다음 변경은 할 수 있음");
             }
 
             // ---------------- 퇴근 ----------------

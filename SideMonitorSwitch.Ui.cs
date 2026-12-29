@@ -246,6 +246,7 @@ namespace SideMonitorSwitch
         public const string Moon = "";
         public const string Play = "";
         public const string Speaker = "";
+        public const string BatteryCare = "\uE858", BatteryFull = "\uE83F";   // 배터리 충전 80%까지 · 100%까지 (V_3.3)
         public const string Clock = "\uE823";   // 시간대 자동 밝기 (V_2.11)
         public const string Refresh = "\uE72C"; // 다시 확인 (V_2.12)
         public const string Auto = "";    // 화면 모양 Windows 따라가기: 반쯤 채운 해 (V_2.18)
@@ -734,11 +735,12 @@ namespace SideMonitorSwitch
             tiles[3].OutputClicked += delegate (Point p) { ShowOutputMenu(p); };
 
             // ---- 아래 줄 ----
-            lblMessage = AddLabel("", 9.5f, FontStyle.Regular, Theme.TextDim, 22, 424, 532, 28);
+            lblMessage = AddLabel("", 9.5f, FontStyle.Regular, Theme.TextDim, 22, 424, 456, 28);
             // 화면 모양 단추 (V_2.18): 트레이 메뉴에만 있어 찾기 어려웠다 → 아래 줄 오른쪽 끝, 누를 때마다 다음 모양
             btnLook = AddPill(Glyph.Auto, "", Theme.Light, 620 - 22 - 36, 421, 36, 34, delegate { SetThemeMode((Theme.Mode + 1) % 3); });
             btnLook.Kind = ButtonKind.Quiet;
             UpdateLookButton();
+            SetupChargeButton();   // 배터리 충전 한도 (V_3.3)
 
             outputMenu.Renderer = new DarkMenuRenderer();
             outputMenu.ShowImageMargin = true;
@@ -805,7 +807,7 @@ namespace SideMonitorSwitch
 
         protected override void Dispose(bool disposing)
         {
-            if (disposing) { messageTimer.Dispose(); tips.Dispose(); outputMenu.Dispose(); }
+            if (disposing) { messageTimer.Dispose(); tips.Dispose(); outputMenu.Dispose(); chargeMenu.Dispose(); }
             base.Dispose(disposing);
         }
 
@@ -897,11 +899,11 @@ namespace SideMonitorSwitch
             {
                 switch (selected)
                 {
-                    case 1: case 3: return Names.Monitor(SideOf[selected - 1]) + "  ·  ←→ 밝기 (Shift 1씩)  ·  Space 켜기/끄기  ·  Esc 선택 풀기";
-                    case 2: return Names.Laptop + "  ·  ←→ 밝기 (Shift 1씩)  ·  Esc 선택 풀기";
-                    case 4: return "소리  ·  ←→ 음량 (Shift 1씩)  ·  Space 음소거  ·  O 출력 장치  ·  Esc 선택 풀기";
+                    case 1: case 3: return Names.Monitor(SideOf[selected - 1]) + " · ←→ 밝기 (Shift 1씩) · Space 켜기/끄기 · Esc 선택 풀기";
+                    case 2: return Names.Laptop + " · ←→ 밝기 (Shift 1씩) · Esc 선택 풀기";
+                    case 4: return "소리 · ←→ 음량 (Shift 1씩) · Space 음소거 · O 출력 장치 · Esc 선택 풀기";
                 }
-                return "1 · 2 · 3 · 4 로 고르기  ·  막대는 끌거나 휠로  ·  숫자를 누르면 직접 입력  ·  Esc 숨기기";
+                return "1 · 2 · 3 · 4 로 고르기 · 막대는 끌거나 휠로 · 숫자는 눌러서 입력 · Esc 숨기기";
             }
         }
 
