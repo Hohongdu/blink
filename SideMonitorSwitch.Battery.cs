@@ -226,6 +226,7 @@ namespace SideMonitorSwitch
             });
             btnCharge.Kind = ButtonKind.Quiet;
             UpdateCharge();
+            Activated += delegate { UpdateCharge(); };   // 명령줄 battery 로 바꾼 값도 창을 열면 보이게
         }
 
         // 체크 표시 · 단추 그림과 숫자 · 말풍선을 기억한 값에 맞춘다
