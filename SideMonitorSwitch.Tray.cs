@@ -288,6 +288,11 @@ namespace SideMonitorSwitch
             miAutoBright = new ToolStripMenuItem("시간대 자동 밝기…");
             miAutoBright.Click += delegate { OpenSchedule(); };
             menu.Items.Add(miAutoBright);
+            // 배터리 충전 한도 (V_3.3): BIOS 설정이라 고를 때마다 관리자 승인을 받는다
+            var miCharge = new ToolStripMenuItem("배터리 충전");
+            AddChargeItems(miCharge.DropDownItems);
+            miCharge.DropDown.Renderer = new DarkMenuRenderer();
+            menu.Items.Add(miCharge);
             // 화면 모양 (V_2.16): 기본은 Windows 의 "기본 앱 모드" 를 따라간다
             var miLook = new ToolStripMenuItem("화면 모양");
             string[] looks = Theme.ModeNames;
@@ -314,6 +319,7 @@ namespace SideMonitorSwitch
             {
                 miAutoStart.Checked = AutoStart.IsOn; miMini.Checked = MiniOn; miAutoBright.Checked = BrightSchedule.Enabled;
                 for (int i = 0; i < miTheme.Length; i++) miTheme[i].Checked = Theme.Mode == i;
+                UpdateCharge();
             };
             menu.Renderer = new DarkMenuRenderer();   // 트레이 메뉴도 앱과 같은 색 (V_2.16)
             menu.Font = new Font(Theme.UiFont, 9.5f);

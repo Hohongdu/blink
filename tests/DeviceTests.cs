@@ -28,6 +28,33 @@ namespace SideMonitorSwitch
         public bool Mute;
     }
 
+    // 가짜 BIOS 충전 설정 (V_3.3)
+    class FakeCharge : IChargeSetting
+    {
+        public string Value = ChargeLimit.FullValue;
+        public string[] Options = { ChargeLimit.CareValue, ChargeLimit.FullValue, "", null };
+        public bool Missing, ReadOnly, Locked, Refuse, Ignore;   // Refuse = 쓰기 거절, Ignore = 받았다고 하고 바꾸지 않음
+        public int SlowReads;                                    // 쓴 뒤 이만큼은 옛 값이 읽힘
+        public readonly List<string> Writes = new List<string>();
+        string pending;
+
+        public bool Read(out string current, out string[] options, out bool readOnly)
+        {
+            if (pending != null && SlowReads-- <= 0) { Value = pending; pending = null; }
+            current = Value; options = Options; readOnly = ReadOnly;
+            return !Missing;
+        }
+        public bool PasswordSet() { return Locked; }
+        public bool Write(string value)
+        {
+            Writes.Add(value);
+            if (Refuse) return false;
+            if (!Ignore) pending = value;
+            return true;
+        }
+        public void Pause(int ms) { }
+    }
+
     class FakeDevices : IDevices
     {
         public readonly Dictionary<int, FakeMon> Mons = new Dictionary<int, FakeMon>();
@@ -648,6 +675,33 @@ namespace SideMonitorSwitch
                 s.Watch(); s.Refresh();
                 s.Dispose();
                 Check(f.Watches == 1 && f.VolumeNote == null && f.Heard == null, "끝내기: 작업 스레드가 소리 알림을 끊음");
+            }
+
+            // ---------------- 배터리 충전 한도 (V_3.3) ----------------
+            {
+                var c = new FakeCharge();
+                Check(ChargeLimit.Apply(c, 80) == ChargeResult.Ok && c.Value == ChargeLimit.CareValue && c.Writes.Count == 1, "충전: 100 → 80 은 켜기를 한 번 쓰고 확인");
+                Check(ChargeLimit.Apply(c, 80) == ChargeResult.Ok && c.Writes.Count == 1, "충전: 이미 80 이면 쓰지 않음");
+                Check(ChargeLimit.Apply(c, 100) == ChargeResult.Ok && c.Value == ChargeLimit.FullValue && c.Writes.Count == 2, "충전: 80 → 100 은 끄기를 씀");
+                Check(ChargeLimit.Apply(c, 60) == ChargeResult.Failed && c.Writes.Count == 2, "충전: 80 · 100 이 아닌 값은 쓰지 않음");
+            }
+            {
+                var c = new FakeCharge { SlowReads = 3 };
+                Check(ChargeLimit.Apply(c, 80) == ChargeResult.Ok && c.Writes.Count == 1, "충전: 새 값이 늦게 읽혀도 다시 쓰지 않고 기다림");
+                c = new FakeCharge { Ignore = true };
+                Check(ChargeLimit.Apply(c, 80) == ChargeResult.NoAnswer, "충전: 받았다고 했지만 값이 그대로면 성공으로 보지 않음");
+                c = new FakeCharge { Refuse = true };
+                Check(ChargeLimit.Apply(c, 80) == ChargeResult.Failed, "충전: BIOS 가 거절하면 실패");
+            }
+            {
+                var c = new FakeCharge { Missing = true };
+                Check(ChargeLimit.Apply(c, 80) == ChargeResult.NotSupported && c.Writes.Count == 0, "충전: 항목이 없는 PC 는 쓰지 않음");
+                c = new FakeCharge { Options = new[] { "Let HP manage my battery charging", "Maximize my battery health" } };
+                Check(ChargeLimit.Apply(c, 80) == ChargeResult.NotSupported && c.Writes.Count == 0, "충전: 선택지가 다른 기종은 추측해 쓰지 않음");
+                c = new FakeCharge { Locked = true };
+                Check(ChargeLimit.Apply(c, 80) == ChargeResult.Password && c.Writes.Count == 0, "충전: BIOS 암호가 있으면 쓰지 않음");
+                c = new FakeCharge { ReadOnly = true };
+                Check(ChargeLimit.Apply(c, 80) == ChargeResult.Failed && c.Writes.Count == 0, "충전: 읽기 전용이면 쓰지 않음");
             }
 
             // ---------------- 퇴근 ----------------
