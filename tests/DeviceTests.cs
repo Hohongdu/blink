@@ -63,6 +63,8 @@ namespace SideMonitorSwitch
         public string Default = "";
         public bool ThrowOnOutput;
         public bool ThrowOnList;     // 출력 목록 읽기 예외
+        public int ThrowLists;       // 앞으로 이만큼만 목록 읽기 예외
+        public bool FailMuteWrite;   // 음소거 쓰기 실패
         public Action OnVolume;      // 음량을 쓰는 순간 한 번 부름
         public bool FailVolume;      // 음량 쓰기 실패
         public bool ThrowOnVolume;   // 음량 쓰기 예외
@@ -157,7 +159,7 @@ namespace SideMonitorSwitch
             return true;
         }
         public bool TryGetMute(out bool mute) { if (FailMuteRead) { mute = false; return false; } var c = Cur; mute = c != null && c.Mute; return c != null; }
-        public bool SetMute(bool mute) { var c = Cur; Log.Add("mute " + (c == null ? "-" : c.Id) + " " + (mute ? 1 : 0)); if (c == null) return false; c.Mute = mute; return true; }
+        public bool SetMute(bool mute) { var c = Cur; Log.Add("mute " + (c == null ? "-" : c.Id) + " " + (mute ? 1 : 0)); if (c == null || FailMuteWrite) return false; c.Mute = mute; return true; }
         public bool ToggleMute(out bool read, out bool muted)
         {
             var c = Cur;
@@ -172,6 +174,7 @@ namespace SideMonitorSwitch
         public List<AudioDevice> ListOutputs()
         {
             if (ThrowOnList) throw new InvalidOperationException("가짜 목록 예외");
+            if (ThrowLists > 0) { ThrowLists--; throw new InvalidOperationException("가짜 목록 예외"); }
             return Outs.Select(o => new AudioDevice { Id = o.Id, Name = o.Name, IsDefault = o.Id == Default }).ToList();
         }
         public bool SetDefaultOutput(string id)
@@ -677,6 +680,78 @@ namespace SideMonitorSwitch
                 Check(f.Watches == 1 && f.VolumeNote == null && f.Heard == null, "끝내기: 작업 스레드가 소리 알림을 끊음");
             }
 
+            // ---------------- 음량을 쓰지 못하면 음소거를 풀지 않는다 (V_3.4) ----------------
+            {
+                var f = TwoMonitors(); f.Outs[0].Mute = true; var s = Make(f);
+                f.FailVolume = true;
+                s.SetLevel(4, 90); s.RunQueued();
+                Check(f.Outs[0].Mute && s.Snapshot.Muted && s.Snapshot.Volume == 50, "음량 실패: 음소거를 풀지 않고 화면도 실제 값으로");
+            }
+            {
+                var f = TwoMonitors(); f.Outs[0].Mute = true; var s = Make(f);
+                f.FailVolume = true;
+                s.SetLevel(4, 90); s.ToggleMute(); s.RunQueued();
+                Check(f.Outs[0].Mute && s.Snapshot.Muted, "음량 실패 → 음소거: 거꾸로 풀지 않고 음소거로 끝남");
+            }
+            {
+                var f = TwoMonitors(); f.Outs[0].Mute = true; var s = Make(f);
+                f.FailMuteWrite = true;
+                s.SetLevel(4, 60); s.RunQueued();
+                Check(s.Snapshot.Muted && s.Snapshot.Volume == 60 && Said("응답이 없어요"), "음량: 음소거를 풀지 못했으면 화면에 음소거로 남기고 알림");
+            }
+
+            // ---------------- 소리를 잠깐 읽지 못할 때 (V_3.4, #25) ----------------
+            {
+                var f = TwoMonitors(); f.Default = "spk"; f.Outs[0].Mute = true;
+                f.ThrowLists = 2;
+                var r = SceneControl.Start(f, new SceneState { Volume = 40, OutputId = "hdmi", OutputName = "HDMI" }, delegate (string x) { });
+                Check(f.Default == "hdmi" && f.Outs[0].Volume == 40 && !f.Outs[0].Mute && !r.Problems.Any(p => p.Contains("출력")), "작업 시작: 출력 목록을 잠깐 못 읽어도 다시 읽어 되돌림");
+            }
+
+            {
+                // 다시 시도를 다 쓴 뒤 직접 새로 고치면 다시 시도도 새로 (CodeRabbit #25)
+                var f = TwoMonitors(); var s = Make(f); s.SoundRetryMs = 5;
+                s.Watch(); s.RunQueued();
+                f.FailReads = int.MaxValue; f.ThrowOnList = true; f.FailFollows = int.MaxValue;
+                f.OutputsNote();
+                Until(s, delegate { return s.Snapshot.Volume == -1; });
+                System.Threading.Thread.Sleep(50); s.RunQueued();
+                f.FailReads = 2; f.ThrowOnList = false; f.FailFollows = 0;   // 살아나는 중: 두 번은 더 실패
+                s.RefreshByUser();
+                Check(Until(s, delegate { return s.Snapshot.Volume == 50; }), "계속 실패 뒤 F5: 한 번에 안 돼도 다시 시도해 돌아옴");
+            }
+            {
+                Check(AudioControl.HasDefault(0) && !AudioControl.HasDefault(unchecked((int)0x80070490)), "기본 출력: 있음 · 정말 없음을 구분");
+                bool threw = false;
+                try { AudioControl.HasDefault(unchecked((int)0x88890004)); } catch { threw = true; }   // AUDCLNT_E_DEVICE_INVALIDATED
+                Check(threw, "기본 출력: 조회 실패는 '없음' 이 아니라 실패");
+            }
+
+            // ---------------- 직접 바꾼 밝기 기억 (V_3.4) ----------------
+            {
+                string stored = null;
+                Func<HeldLevels> open = delegate { return new HeldLevels(delegate { return stored; }, delegate (string x) { stored = x; }); };
+                var day = new DateTime(2027, 1, 1, 7, 0, 0); var evening = new DateTime(2027, 1, 1, 18, 0, 0);
+                var h = open(); h.Enter(day);
+                Check(!h.Contains(3), "직접 밝기: 처음에는 없음");
+                h.Add(3, day); h.Add(1, day);
+                h = open(); h.Enter(day);
+                Check(h.Contains(3) && h.Contains(1) && !h.Contains(2), "직접 밝기: 같은 시간대에 다시 켜도 이어짐");
+                h.Enter(evening);
+                Check(!h.Contains(3) && !h.Contains(1), "직접 밝기: 시간대가 바뀌면 다시 자동으로");
+                h = open(); h.Enter(evening);
+                Check(!h.Contains(3), "직접 밝기: 바뀐 뒤 다시 켜도 되살아나지 않음");
+                h.Add(3, evening);
+                h = open(); h.Enter(day.AddDays(1));
+                Check(!h.Contains(3), "직접 밝기: 꺼져 있는 동안 시간대가 지났으면 버림");
+                h = open(); h.Add(2, day); h.Enter(day);
+                Check(h.Contains(2), "직접 밝기: 켠 직후 첫 주기 전에 바꿔도 지워지지 않음 (6번)");
+                h.Clear(); h = open(); h.Enter(day);
+                Check(!h.Contains(2), "직접 밝기: 일정을 바꾸면 처음부터");
+                stored = "202701010700=3,9,x,"; h = open(); h.Enter(day);
+                Check(h.Contains(3) && !h.Contains(9), "직접 밝기: 저장값이 이상해도 아는 대상만");
+            }
+
             // ---------------- 배터리 충전 한도 (V_3.3) ----------------
             {
                 var c = new FakeCharge();
@@ -748,6 +823,30 @@ namespace SideMonitorSwitch
                 Check(p1 >= 0 && p2 >= 0 && mu > Math.Max(p1, p2) && h > mu, "퇴근: 저장 → 모니터 대기(04) → 음소거 → 최대 절전 순서");
                 Check(res != null && res.Saved && res.Hibernated, "퇴근: 저장했고 절전에서 돌아옴");
                 NeverStandby05(f, "퇴근");
+                try { File.Delete(SceneControl.SavePath); } catch { }
+            }
+            if (!File.Exists(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "깜빡이.exe")))
+            {
+                // 저장하지 못하면 예전 저장을 쓰지 않는다 (V_3.4, 교차검증 3번). 읽기 전용 = 읽기만 되고 쓰기 · 지우기가 모두 실패
+                Action<string> quiet = delegate (string x) { };
+                var f = TwoMonitors(); f.Outs[0].Volume = 11;
+                SceneControl.Leave(f, false, quiet);
+                Check(SceneControl.Load() != null && SceneControl.Load().Volume == 11, "저장: 퇴근하면 지금 설정을 저장");
+                File.SetAttributes(SceneControl.SavePath, FileAttributes.ReadOnly);
+                f = TwoMonitors(); f.Outs[0].Volume = 77;
+                var r = SceneControl.Leave(f, false, quiet);
+                Check(!r.Saved && r.Problems.Any(p => p.Contains("저장하지 못했어요")) && f.Mons[1].Power == 4 && f.Outs[0].Mute, "저장 실패: 알리고 퇴근은 끝까지 함");
+                Check(SceneControl.Load() == null, "저장 실패: 예전 저장으로 되돌리지 않음");
+                Check(Directory.GetFiles(AppDomain.CurrentDomain.BaseDirectory, "*.tmp").Length == 0, "저장 실패: 임시 파일이 남지 않음");
+                File.SetAttributes(SceneControl.SavePath, FileAttributes.Normal);
+                r = SceneControl.Leave(f, false, quiet);   // 이미 모두 꺼짐 · 음소거인 채로 한 번 더
+                Check(SceneControl.Load() == null, "저장 실패 뒤 한 번 더 퇴근: '모두 꺼짐' 을 저장하지 않음");
+                r = SceneControl.Start(f, quiet);
+                Check(f.Mons[1].Power == 1 && f.Mons[2].Power == 1 && !f.Outs[0].Mute, "저장 실패 뒤 작업 시작: 모니터를 모두 켜고 음소거를 풂");
+                f.Outs[0].Volume = 33;
+                r = SceneControl.Leave(f, false, quiet);
+                Check(r.Saved && SceneControl.Load() != null && SceneControl.Load().Volume == 33, "저장 실패 뒤 다시 저장되면 새 저장을 씀");
+                Check(Directory.GetFiles(AppDomain.CurrentDomain.BaseDirectory, "*.tmp").Length == 0, "저장: 임시 파일이 남지 않음");
                 try { File.Delete(SceneControl.SavePath); } catch { }
             }
 

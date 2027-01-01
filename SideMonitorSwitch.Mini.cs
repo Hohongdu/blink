@@ -527,7 +527,7 @@ namespace SideMonitorSwitch
         {
             if ((DateTime.Now - lastMiniRefresh).TotalSeconds < 5) return;
             lastMiniRefresh = DateTime.Now;
-            RefreshAll();
+            devices.Refresh();
         }
 
         void UpdateFloating()

@@ -258,11 +258,21 @@ namespace SideMonitorSwitch
             return (IMMDeviceEnumerator)Activator.CreateInstance(Type.GetTypeFromCLSID(new Guid("BCDE0395-E52F-467C-8E3D-C4579291692E")));
         }
 
+        // 기본 출력을 물은 결과: true = 있음, false = 정말 없음. 그 밖의 실패(막 바뀌는 순간 · 소리 서비스 멈춤)는 예외 →
+        // '없음' 으로 잘못 알면 음량 '모름' 이 바로 화면에 남고 다시 시도하지도 않는다 (V_3.4, Codex · CodeRabbit #25)
+        internal static bool HasDefault(int hr)
+        {
+            if (hr == E_NOTFOUND) return false;
+            Check(hr);
+            return true;
+        }
+
+        // 기본 출력의 id, 출력 장치가 하나도 없으면 null. 조회에 실패하면 예외.
         static string DefaultId(IMMDeviceEnumerator en)
         {
             IMMDevice dev;
-            if (en.GetDefaultAudioEndpoint(eRender, eMultimedia, out dev) != 0 || dev == null) return null;
-            try { string id; dev.GetId(out id); return id; }
+            if (!HasDefault(en.GetDefaultAudioEndpoint(eRender, eMultimedia, out dev))) return null;
+            try { string id; Check(dev.GetId(out id)); return id; }
             finally { Marshal.ReleaseComObject(dev); }
         }
 

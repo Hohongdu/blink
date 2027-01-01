@@ -1242,7 +1242,7 @@ namespace SideMonitorSwitch
 
         // 장치 서비스 대기열에 넣는다. 이미 줄 서 있으면 한 번만 읽고, 다른 명령이 끝난 뒤에 읽는다 (V_3.0:
         // 예전에는 쓰는 중 · 장면 중이면 아예 건너뛰었다)
-        void RefreshAll() { devices.Refresh(); }
+        void RefreshAll() { devices.RefreshByUser(); }
 
         // 장치 서비스가 새 스냅숏을 내놓았다 (화면 스레드)
         void OnDevicesChanged() { Adopt(); }

@@ -28,8 +28,8 @@ using System.Windows.Forms;
 [assembly: System.Reflection.AssemblyTitle("깜빡이")]
 [assembly: System.Reflection.AssemblyProduct("깜빡이")]
 // 버전은 여기 두 줄만 바꾼다 (창 제목 'V_1.3' 도 여기서 만들어진다). 실행 파일 이름은 늘 깜빡이.exe
-[assembly: System.Reflection.AssemblyFileVersion("3.3.0.0")]
-[assembly: System.Reflection.AssemblyVersion("3.3.0.0")]
+[assembly: System.Reflection.AssemblyFileVersion("3.4.0.0")]
+[assembly: System.Reflection.AssemblyVersion("3.4.0.0")]
 
 namespace SideMonitorSwitch
 {
@@ -504,8 +504,7 @@ namespace SideMonitorSwitch
             // vol <0~100> : Windows 음량 (음소거도 풀림)
             if (args.Length == 2 && cmd == "vol" && IsLevel(args[1], out level))
             {
-                bool ok = AudioControl.SetVolume(level);
-                AudioControl.SetMute(false);
+                bool ok = AudioControl.SetVolume(level) && AudioControl.SetMute(false);   // 음량을 못 바꿨으면 음소거를 풀지 않는다 (V_3.4)
                 Console.WriteLine("Windows 음량 " + level + (ok ? " 완료" : " 실패"));
                 return ok ? 0 : 1;
             }
@@ -523,8 +522,9 @@ namespace SideMonitorSwitch
             // out : 출력 장치 목록,  out <번호> : 기본 출력 바꾸기
             if (cmd == "out" && args.Length <= 2)
             {
-                var outs = AudioControl.ListOutputs();
+                var outs = ListOutputs();
                 int n;
+                if (outs == null) { PrintOutputs(); return 1; }
                 if (args.Length == 1) { PrintOutputs(); return 0; }
                 if (int.TryParse(args[1], out n) && n >= 1 && n <= outs.Count)
                 {
@@ -575,9 +575,17 @@ namespace SideMonitorSwitch
             return 2;
         }
 
+        // 읽지 못하면 null
+        static List<AudioDevice> ListOutputs()
+        {
+            try { return AudioControl.ListOutputs(); }
+            catch { return null; }
+        }
+
         static void PrintOutputs()
         {
-            var outs = AudioControl.ListOutputs();
+            var outs = ListOutputs();
+            if (outs == null) { Console.WriteLine("출력 장치: 읽지 못했습니다"); return; }
             Console.WriteLine("출력 장치:");
             for (int i = 0; i < outs.Count; i++)
                 Console.WriteLine("  " + (i + 1) + ". " + outs[i].Name + (outs[i].IsDefault ? "  ← 사용 중" : ""));

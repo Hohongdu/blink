@@ -43,11 +43,15 @@ namespace SideMonitorSwitch
             get { return Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "깜빡이_장면.txt"); }
         }
 
+        // 저장하지 못했고 지우지도 못한 예전 파일의 고친 시각. 그 파일은 되돌리기에 쓰지 않는다 (V_3.4, 교차검증 3번)
+        static DateTime? staleFile;
+
         public static SceneState Load()
         {
             try
             {
                 if (!File.Exists(SavePath)) return null;
+                if (staleFile != null && File.GetLastWriteTimeUtc(SavePath) == staleFile) return null;
                 var s = new SceneState();
                 foreach (string raw in File.ReadAllLines(SavePath, Encoding.UTF8))
                 {
@@ -75,8 +79,10 @@ namespace SideMonitorSwitch
             catch { return null; }
         }
 
+        // 임시 파일에 다 쓴 뒤 바꿔 끼운다 → 도중에 끊겨도 반만 써진 저장이 남지 않는다 (V_3.4)
         static bool Save(SceneState s)
         {
+            string temp = SavePath + ".tmp";
             try
             {
                 var sb = new StringBuilder();
@@ -94,10 +100,28 @@ namespace SideMonitorSwitch
                 sb.AppendLine("mute=" + (s.Muted ? "1" : "0"));
                 sb.AppendLine("output=" + s.OutputId);
                 sb.AppendLine("outputName=" + s.OutputName);
-                File.WriteAllText(SavePath, sb.ToString(), new UTF8Encoding(false));
+                File.WriteAllText(temp, sb.ToString(), new UTF8Encoding(false));
+                if (File.Exists(SavePath)) File.Replace(temp, SavePath, null);
+                else File.Move(temp, SavePath);
+                staleFile = null;
                 return true;
             }
             catch { return false; }
+            finally { try { File.Delete(temp); } catch { } }
+        }
+
+        // OneDrive 동기화 등이 파일을 잠깐 잡고 있을 수 있어 세 번까지. 끝내 못 쓰면 예전 저장을 버린다:
+        // 남겨 두면 다음 '작업 시작' 이 며칠 전 설정으로 되돌린다.
+        static bool SaveOrDiscardOld(IDevices d, SceneState s)
+        {
+            for (int i = 0; i < 3; i++)
+            {
+                if (i > 0) d.Pause(300);
+                if (Save(s)) return true;
+            }
+            try { File.Delete(SavePath); staleFile = null; }   // 없는 파일을 지우는 것은 오류가 아니다
+            catch { try { staleFile = File.GetLastWriteTimeUtc(SavePath); } catch { } }
+            return false;
         }
 
         // ---------------- 퇴근 ----------------
@@ -133,8 +157,9 @@ namespace SideMonitorSwitch
             // 그러지 않으면 퇴근을 두 번 눌렀을 때 '모두 꺼짐 · 음소거' 가 저장되어 작업 시작이 아무것도 켜지 않는다.
             bool anyOn = false;
             foreach (int p in s.Powers.Values) if (p == 1) anyOn = true;
-            if (!anyOn && s.Muted && Load() != null) r.Done.Add("이미 퇴근한 상태라 이전 저장을 그대로 둠");
-            else if (Save(s)) { r.Saved = true; r.Done.Add("설정 저장"); }
+            // 이전 저장이 없어도(저장에 실패해 버렸을 때 등) 마찬가지로 저장하지 않는다 → 작업 시작이 모니터를 모두 켠다 (V_3.4)
+            if (!anyOn && s.Muted) r.Done.Add(Load() != null ? "이미 퇴근한 상태라 이전 저장을 그대로 둠" : "이미 퇴근한 상태라 저장하지 않음");
+            else if (SaveOrDiscardOld(d, s)) { r.Saved = true; r.Done.Add("설정 저장"); }
             else r.Problems.Add("설정을 저장하지 못했어요 (" + SavePath + ")");
 
             // 켜진 모니터만 끈다 (대기 04)
@@ -242,10 +267,13 @@ namespace SideMonitorSwitch
                 if (saved != null && saved.OutputId.Length > 0)
                 {
                     // 모니터 스피커(HDMI)는 모니터가 켜진 뒤 몇 초 늦게 나타날 수 있어 6초까지(1초씩 6번) 기다린다
-                    bool present = false, switched = true;   // switched = 바꾸기 명령의 결과 (이미 기본 출력이면 바꾸지 않으므로 true)
+                    bool readable = false, present = false, switched = true;   // switched = 바꾸기 명령의 결과 (이미 기본 출력이면 바꾸지 않으므로 true)
                     for (int i = 0; ; i++)
                     {
-                        foreach (var o in d.ListOutputs())
+                        // 모니터가 막 켜질 때는 목록을 잠깐 못 읽을 수 있다 → 그만두지 않고 다음 차례에 다시 (V_3.4)
+                        var outs = TryListOutputs(d);
+                        if (outs != null) readable = true;
+                        foreach (var o in outs ?? new List<AudioDevice>())
                         {
                             if (o.Id != saved.OutputId) continue;
                             present = true;
@@ -259,6 +287,7 @@ namespace SideMonitorSwitch
                     // 확인은 멀티미디어 출력만 본다. 일반(콘솔) 출력이 안 바뀌었으면 바꾸기 명령이 실패로 알려 준다 (CodeRabbit #23)
                     if (onSaved && switched) r.Done.Add("출력 " + oname);
                     else if (onSaved) r.Problems.Add("출력이 " + oname + "로 일부만 바뀌었어요");
+                    else if (!readable) r.Problems.Add("출력 장치를 읽지 못했어요");
                     else if (!present) r.Problems.Add(oname + "를 찾지 못했어요");
                     else r.Problems.Add(oname + "로 바꾸지 못했어요");
                 }
@@ -288,12 +317,19 @@ namespace SideMonitorSwitch
             return r;
         }
 
+        // 읽지 못하면 null
+        static List<AudioDevice> TryListOutputs(IDevices d)
+        {
+            try { return d.ListOutputs(); }
+            catch { return null; }
+        }
+
         // 출력 장치를 바꾼 직후 Windows 가 기본 출력으로 알려 줄 때까지 잠깐 기다려 확인한다 (최대 2초: 0.25초씩 8번)
         static bool IsDefaultOutput(IDevices d, string id)
         {
             for (int i = 0; ; i++)
             {
-                foreach (var o in d.ListOutputs())
+                foreach (var o in TryListOutputs(d) ?? new List<AudioDevice>())
                     if (o.Id == id && o.IsDefault) return true;
                 if (i >= 8) return false;
                 d.Pause(250);

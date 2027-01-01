@@ -197,6 +197,13 @@ namespace SideMonitorSwitch
             Enqueue(delegate { lock (gate) refreshQueued = false; ReadAll(); });
         }
 
+        // 사용자가 직접 새로 고침(F5 · 창 열기): 소리 다시 시도를 다 썼으면 처음부터 다시 센다 (V_3.4, CodeRabbit #25)
+        public void RefreshByUser()
+        {
+            lock (gate) if (soundTries >= MaxSoundTries) soundTries = 0;
+            Refresh();
+        }
+
         // 막 켜진 모니터는 몇 초간 응답이 없을 수 있어 조금 뒤 한 번 더 읽는다
         public void RefreshLater(int ms)
         {
@@ -434,7 +441,7 @@ namespace SideMonitorSwitch
         // 작업 스레드에서
         bool WriteLevel(int key, int v)
         {
-            if (key == 4) { bool ok = dev.SetVolume(v); dev.SetMute(false); return ok; }
+            if (key == 4) return dev.SetVolume(v) && dev.SetMute(false);   // 음량을 못 바꿨으면 음소거를 풀지 않는다: 모르는 크기로 소리가 난다 (V_3.4)
             if (key == 3) return dev.SetLaptopBrightness(v);
             SideMonitor m;
             lock (gate) snap.Sides.TryGetValue(key, out m);
@@ -595,9 +602,18 @@ namespace SideMonitorSwitch
                 bool cached;
                 lock (gate) cached = snap.Muted;
                 // 읽기와 쓰기를 같은 장치 하나에서 (그 사이 기본 출력이 바뀌어도 다른 장치에 쓰지 않게)
-                bool read, now;
-                bool ok = dev.ToggleMute(out read, out now);
-                if (!read) { now = !cached; ok = dev.SetMute(now); }   // 못 읽었을 때만 화면 값을 믿는다
+                bool read, now, ok;
+                if (!volumeOk)
+                {
+                    // 앞선 음량이 실패하면 음소거가 풀리지 않은 채다 → 뒤집으면 거꾸로 풀린다. 누른 뜻(음량을 바꾸고 음소거)대로 음소거로 (V_3.4)
+                    read = false; now = true;
+                    ok = dev.SetMute(true);
+                }
+                else
+                {
+                    ok = dev.ToggleMute(out read, out now);
+                    if (!read) { now = !cached; ok = dev.SetMute(now); }   // 못 읽었을 때만 화면 값을 믿는다
+                }
                 if (ok || read) Update(delegate (DeviceSnapshot s)   // 바꾸지 못했어도 방금 읽은 상태는 맞다
                 {
                     if (asked.Contains(4)) return;                   // 뒤에 온 음량이 곧 음소거를 푼다 → 화면은 그 값 그대로
