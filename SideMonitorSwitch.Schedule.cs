@@ -4,11 +4,12 @@
 //   - 장치에는 목표 값이 바뀔 때만 쓴다: 한 시간대에 장치마다 몇 번뿐 (모니터 설정 저장소를 아끼고 DDC 명령을 줄이려고).
 //   - 깜빡이에서 밝기를 직접 바꾸면(막대 · 휠 · 숫자 · 밝기 통일) 그 장치는 다음 시간대까지 자동 조절을 멈춘다.
 //   - 꺼진 모니터는 건너뛰고, 켜지면 그때 지금 시간대 값을 쓴다.
-//   설정: HKCU\Software\Kkambbagi  AutoBright(켜짐) · AutoBrightMon(모니터도) · AutoBrightSlots("낮=420:70;저녁=1080:50;밤=1320:30")
+//   설정: HKCU\Software\Kkambbagi  AutoBright(켜짐) · AutoBrightMon(모니터도) · AutoBrightSlots("낮=420:70;저녁=1080:50;밤=1320:30") · AutoHeld(직접 바꾼 대상, V_3.4)
 
 using System;
 using System.Collections.Generic;
 using System.Drawing;
+using System.Globalization;
 using System.Windows.Forms;
 using Microsoft.Win32;
 using Timer = System.Windows.Forms.Timer;
@@ -38,6 +39,21 @@ namespace SideMonitorSwitch
         {
             get { return MiniSettings.Get("AutoBrightMon", 1) == 1; }
             set { MiniSettings.Set("AutoBrightMon", value ? 1 : 0); }
+        }
+
+        // 직접 바꿔서 자동을 멈춘 대상 (HeldLevels 가 읽고 쓴다)
+        public static string HeldText
+        {
+            get { try { using (var k = Registry.CurrentUser.OpenSubKey(KeyPath)) return k == null ? "" : k.GetValue("AutoHeld") as string; } catch { return ""; } }
+            set { try { using (var k = Registry.CurrentUser.CreateSubKey(KeyPath)) k.SetValue("AutoHeld", value ?? "", RegistryValueKind.String); } catch { } }
+        }
+
+        // 지금 시간대가 시작한 때
+        public static DateTime SlotStart()
+        {
+            BrightSlot slot; DateTime start;
+            Target(Load(), DateTime.Now, out slot, out start);
+            return start;
         }
 
         public static BrightSlot[] Defaults()
@@ -105,6 +121,60 @@ namespace SideMonitorSwitch
             int v = (int)Math.Round((prev.Level + (current.Level - prev.Level) * t) / 5.0) * 5;
             // 5 단위로 반올림해도 목표를 지나치지 않게
             return current.Level >= prev.Level ? Math.Min(v, current.Level) : Math.Max(v, current.Level);
+        }
+    }
+
+    // 직접 바꿔서 자동 조절을 멈춘 대상(1 왼 · 2 오른 · 3 노트북). 그 시간대가 끝날 때까지만이며, 깜빡이를 다시 켜도 이어진다 (V_3.4).
+    //   저장: AutoHeld = "시간대 시작 시각=대상,대상"  예) 202701011400=1,3  → 시작 시각이 지금 시간대와 다르면 지난 것이라 버린다
+    class HeldLevels
+    {
+        const string SlotFormat = "yyyyMMddHHmm";
+        readonly Func<string> load;
+        readonly Action<string> save;
+        readonly HashSet<int> keys = new HashSet<int>();
+        DateTime slot = DateTime.MinValue;   // MinValue = 아직 저장값을 읽지 않음
+
+        public HeldLevels(Func<string> load, Action<string> save) { this.load = load; this.save = save; }
+
+        public bool Contains(int key) { return keys.Contains(key); }
+
+        // 지금 시간대를 알려 준다. 처음이면 저장값을 잇고, 시간대가 바뀌었으면 모두 다시 자동으로.
+        public void Enter(DateTime start)
+        {
+            if (start == slot) return;
+            bool first = slot == DateTime.MinValue;
+            slot = start;
+            keys.Clear();
+            if (first) Restore(load() ?? "");
+            else save("");
+        }
+
+        void Restore(string text)
+        {
+            int eq = text.IndexOf('=');
+            if (eq < 0 || text.Substring(0, eq) != slot.ToString(SlotFormat, CultureInfo.InvariantCulture)) return;
+            foreach (string part in text.Substring(eq + 1).Split(','))
+            {
+                int key;
+                if (int.TryParse(part, out key) && key >= 1 && key <= 3) keys.Add(key);
+            }
+        }
+
+        public void Add(int key, DateTime start)
+        {
+            Enter(start);   // 켠 직후 첫 주기(30초) 전에 바꿔도 그 주기가 지우지 않게 (교차검증 6번)
+            if (!keys.Add(key)) return;
+            var parts = new List<string>();
+            foreach (int k in keys) parts.Add(k.ToString(CultureInfo.InvariantCulture));
+            save(slot.ToString(SlotFormat, CultureInfo.InvariantCulture) + "=" + string.Join(",", parts.ToArray()));
+        }
+
+        // 일정을 바꿈 → 처음부터 다시 자동으로
+        public void Clear()
+        {
+            keys.Clear();
+            slot = DateTime.MinValue;
+            save("");
         }
     }
 
@@ -215,13 +285,13 @@ namespace SideMonitorSwitch
     partial class MainForm
     {
         readonly Timer autoTimer = new Timer { Interval = 30000 };   // 30초마다 목표를 다시 계산 (장치에는 바뀔 때만 씀)
-        DateTime autoSlotStart = DateTime.MinValue;
         readonly Dictionary<int, int> autoLast = new Dictionary<int, int>();   // 대상(1 왼 · 2 오른 · 3 노트북) → 마지막으로 자동으로 쓴 값
-        readonly HashSet<int> autoHeld = new HashSet<int>();                   // 직접 바꿔서 이 시간대 동안 자동을 멈춘 대상
+        readonly HeldLevels autoHeld = new HeldLevels(delegate { return BrightSchedule.HeldText; }, delegate (string t) { BrightSchedule.HeldText = t; });
         bool autoWriting;
 
         void SetupAutoBright()
         {
+            if (BrightSchedule.Enabled) autoHeld.Enter(BrightSchedule.SlotStart());   // 다시 켜기 전에 직접 바꾼 것을 잇는다 (V_3.4)
             autoTimer.Tick += delegate { AutoBrightTick(); };
             autoTimer.Start();
             FormClosed += delegate { autoTimer.Dispose(); };
@@ -231,7 +301,7 @@ namespace SideMonitorSwitch
         void NoteManualLevel(int key)
         {
             if (autoWriting || key == 4 || !BrightSchedule.Enabled) return;
-            autoHeld.Add(key);
+            autoHeld.Add(key, BrightSchedule.SlotStart());
         }
 
         void AutoBrightTick()
@@ -239,7 +309,7 @@ namespace SideMonitorSwitch
             if (!BrightSchedule.Enabled || !snap.Loaded || snap.Busy || snap.Scene) return;
             BrightSlot slot; DateTime start;
             int target = BrightSchedule.Target(BrightSchedule.Load(), DateTime.Now, out slot, out start);
-            if (start != autoSlotStart) { autoSlotStart = start; autoHeld.Clear(); }   // 새 시간대: 직접 바꾼 것도 다시 자동으로
+            autoHeld.Enter(start);   // 새 시간대: 직접 바꾼 것도 다시 자동으로
 
             bool changed = ApplyAuto(3, target);
             for (int side = 1; side <= 2; side++)
@@ -293,7 +363,6 @@ namespace SideMonitorSwitch
             // 설정이 바뀌었으니 처음부터 다시: 직접 조절 표시도 풀고 지금 시간대 값을 바로 쓴다
             autoLast.Clear();
             autoHeld.Clear();
-            autoSlotStart = DateTime.MinValue;
             if (BrightSchedule.Enabled) ShowMessage("시간대 자동 밝기를 켰어요", Theme.Light, true);
             else ShowMessage("시간대 자동 밝기를 껐어요", Theme.TextDim, true);
             AutoBrightTick();
